@@ -1,0 +1,54 @@
+/* Frost dark — тёмное стекло с холодной подсветкой. */
+:root {
+  --launcher-layout: frost;
+  --bg: #18243ae6;
+  --bg-elevated: #25334b;
+  --bg-hover: #ffffff13;
+  --bg-selected: #81bfff36;
+  --border: #d3ebff24;
+  --border-accent: #8bc6ff88;
+  --text: #f0f6ff;
+  --text-muted: #b0c2d7;
+  --text-selected: #fff;
+  --accent: #90d6ff;
+  --accent-soft: #55bfff24;
+  --danger: #ffa8b2;
+  --popup: #1d2b40;
+  --radius-window: 25px;
+  --radius-item: 14px;
+  --columns: 5;
+  --icon-size: clamp(45px, 9.5vw, 56px);
+  --icon-gap: 7px;
+  --label-size: 12px;
+  --menu-top: 10px;
+  --menu-right: 13px;
+}
+@media (max-width: 509px) { :root { --columns: 4; } }
+@media (max-width: 379px) { :root { --columns: 3; } }
+@media (min-width: 700px) { :root { --columns: 6; } }
+@media (min-width: 840px) { :root { --columns: 7; } }
+@media (min-width: 1000px) { :root { --columns: 9; } }
+body[data-backdrop] .shell {
+  background: radial-gradient(ellipse at 98% 0%, #39769642, transparent 62%),
+    linear-gradient(150deg, #253449ed, #131c2bea 60%, #1c2a43ed);
+  border: 1px solid #d5ecff36;
+  border-radius: var(--radius-window);
+  box-shadow: inset 0 1px 1px #ffffff0f;
+}
+body[data-backdrop] .search-bar {
+  margin: 0 18px;
+  height: 53px;
+  flex: none;
+  padding: 0 38px 0 0;
+  gap: 12px;
+  border-color: var(--border);
+}
+.search-bar .apps-icon { display: block; width: 24px; color: var(--text-muted); }
+.search-icon { display: none; }
+#search-input { min-width: 0; font-size: 21px; font-weight: 500; }
+#search-input::placeholder { font-size: inherit; color: var(--text-muted); opacity: 1; }
+.content { padding: 10px 14px; scrollbar-color: #b4d7ff48 transparent; }
+.content::-webkit-scrollbar-thumb { background: #b4d7ff48; }
+.pin-tile { height: calc(var(--icon-size) + 41px); }
+.pin-tile .fallback-icon { background: linear-gradient(#435c7b,#273954); }
+.context-menu button:hover { color: var(--accent); }

@@ -1,0 +1,14 @@
+/target/
+/src-tauri/target/
+/src-tauri/gen/
+/dist/
+/.idea/
+/.vscode/
+/.env*
+*.key
+*.pem
+*.pfx
+*.sig
+*.log
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "win-shell",
+  "version": "0.1.0",
+  "identifier": "io.winshell.app",
+  "plugins": {
+    "updater": {
+      "requireSignedVersion": true,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhCODc5Qjk1NEM0QTQyMjMKUldRalFrcE1sWnVIaTN4QStrY0lnZ2xJZlVaa3NTSmxILzlVYjRwL3dST2lyUjd1NzBwOTE2TFkK",
+      "endpoints": ["https://github.com/zlaer/win-shell/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  },
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "csp": null
+    },
+    "windows": [
+      {
+        "label": "launcher",
+        "title": "win-shell",
+        "url": "launcher.html",
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "backgroundColor": [0, 0, 0, 0],
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "width": 660,
+        "height": 540
+      },
+      {
+        "label": "settings",
+        "title": "win-shell — Настройки приложения",
+        "url": "settings.html",
+        "visible": false,
+        "decorations": true,
+        "resizable": true,
+        "width": 840,
+        "height": 640,
+        "minWidth": 680,
+        "minHeight": 500,
+        "center": true
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "zlaer",
+    "createUpdaterArtifacts": true,
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Russian", "English"],
+        "installerIcon": "icons/icon.ico"
+      }
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ]
+  }
+}

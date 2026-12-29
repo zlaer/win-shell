@@ -1,0 +1,55 @@
+/* Frost — светлый каталог приложений с вертикальной прокруткой. */
+:root {
+  --launcher-layout: frost;
+  --bg: #c9e6ffd9;
+  --bg-elevated: #f4fbff88;
+  --bg-hover: #ffffff60;
+  --bg-selected: #ffffffa6;
+  --border: #3a61752e;
+  --border-accent: #327cce88;
+  --text: #152f42;
+  --text-muted: #365264;
+  --text-selected: #09263c;
+  --accent: #1366b2;
+  --accent-soft: #3e94d326;
+  --danger: #b31b3c;
+  --popup: #e9f5ff;
+  --radius-window: 25px;
+  --radius-item: 14px;
+  --columns: 5;
+  --icon-size: clamp(45px, 9.5vw, 56px);
+  --icon-gap: 7px;
+  --label-size: 12px;
+  --menu-top: 10px;
+  --menu-right: 13px;
+}
+@media (max-width: 509px) { :root { --columns: 4; } }
+@media (max-width: 379px) { :root { --columns: 3; } }
+@media (min-width: 700px) { :root { --columns: 6; } }
+@media (min-width: 840px) { :root { --columns: 7; } }
+@media (min-width: 1000px) { :root { --columns: 9; } }
+body[data-backdrop] .shell {
+  background: linear-gradient(147deg,#ffffffbd,#ffffff0a 59%),
+    radial-gradient(ellipse at 99% 7%,#b0faff99,transparent 58%),
+    linear-gradient(155deg,#d9e7efec 12%,#b1e2fff0 54%,#92c4fff2);
+  border: 1px solid #ffffff73;
+  border-radius: var(--radius-window);
+  box-shadow: inset 0 1px 1px #fff8;
+}
+body[data-backdrop] .search-bar {
+  margin: 0 18px;
+  height: 53px;
+  flex: none;
+  padding: 0 38px 0 0;
+  gap: 12px;
+  border-color: #43688030;
+}
+.search-bar .apps-icon { display: block; width: 24px; color: #536774; }
+.search-icon { display: none; }
+#search-input { min-width: 0; font-size: 21px; font-weight: 500; }
+#search-input::placeholder { font-size: inherit; color: #536774; opacity: 1; }
+.content { padding: 10px 14px; scrollbar-color: #35618d48 transparent; }
+.content::-webkit-scrollbar-thumb { background: #35618d48; }
+.pin-tile { height: calc(var(--icon-size) + 41px); }
+.pin-tile .fallback-icon { background: linear-gradient(#ffffffef,#cae4ff); }
+.context-menu button:hover { color: var(--accent); }

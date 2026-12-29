@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>win-shell — Настройки приложения</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="settings.css" />
+  </head>
+  <body>
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="brand">
+          <img src="icon.svg" width="21" height="21" alt="" />
+          win-shell
+        </div>
+        <div class="sidebar-search">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            type="text"
+            id="settings-search"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Поиск в настройках"
+          />
+        </div>
+
+        <nav class="nav" id="sidebar-nav">
+          <button class="nav-btn" data-tab="general">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+            </svg>
+            <span>Общие</span>
+          </button>
+
+          <button class="nav-btn" data-tab="theme">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+              <circle cx="12" cy="12" r="9" />
+              <circle cx="12" cy="8" r="1.3" fill="currentColor" stroke="none" />
+              <circle cx="16" cy="12" r="1.3" fill="currentColor" stroke="none" />
+              <circle cx="8" cy="12" r="1.3" fill="currentColor" stroke="none" />
+              <path d="M12 16a2 2 0 0 1 2 2" />
+            </svg>
+            <span>Общая тема</span>
+          </button>
+
+          <button class="nav-btn active" data-tab="modules">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+              <path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z" />
+            </svg>
+            <span>Модули</span>
+          </button>
+
+          <div class="nav-caption" id="enabled-caption" aria-live="polite">Включённые</div>
+          <div id="module-nav"></div>
+        </nav>
+
+        <div class="sidebar-meta">
+          <button type="button" class="meta-ver" id="app-version" title="Открыть настройки обновлений"></button>
+          <button type="button" id="show-changelog" aria-haspopup="dialog">Что нового</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="main-scroll">
+          <section id="tab-modules" class="tab active">
+            <div class="crumb">Настройки</div>
+            <h1 class="page-title">Модули</h1>
+            <div id="modules-list" class="modules-list"></div>
+            <p class="group-desc">При отключении модуля его настройки сохраняются.</p>
+            <details id="planned">
+              <summary>В планах</summary>
+              <div id="planned-list" class="modules-list"></div>
+            </details>
+          </section>
+
+          <section id="tab-general" class="tab">
+            <div class="crumb">Настройки</div>
+            <h1 class="page-title">Общие</h1>
+            <div class="group-card">
+              <div class="group-title">Запуск</div>
+              <label class="check-row" data-search="автозапуск windows реестр run">
+                <input type="checkbox" id="opt-autostart" />
+                <span class="check-box"></span>
+                <span class="check-text">
+                  <span class="check-label">Запускать вместе с Windows</span>
+                </span>
+              </label>
+            </div>
+            <div class="group-card" id="updates">
+              <div class="group-title">Обновления</div>
+              <label class="check-row" data-search="обновления версия при запуске github">
+                <input type="checkbox" id="opt-check-updates" />
+                <span class="check-box"></span>
+                <span class="check-label">Проверять обновления при запуске</span>
+              </label>
+              <label class="check-row" data-search="автообновление скачать установить">
+                <input type="checkbox" id="opt-auto-update" />
+                <span class="check-box"></span>
+                <span class="check-text">
+                  <span class="check-label">Устанавливать автоматически</span>
+                  <span class="check-sub">При запуске win-shell скачает новую версию, проверит подпись и перезапустится.</span>
+                </span>
+              </label>
+              <div class="field-row update-actions" data-search="обновления проверить установить вручную">
+                <span class="hint-inline" id="update-status" role="status"></span>
+                <button class="btn-secondary" type="button" id="update-action">Проверить обновления</button>
+              </div>
+            </div>
+            <div class="group-card">
+              <div class="group-title">Игровой режим</div>
+
+              <label class="check-row" data-search="game guard полноэкранный режим игры">
+                <input type="checkbox" id="opt-hide-fullscreen" />
+                <span class="check-box"></span>
+                <span class="check-text">
+                  <span class="check-label">Не открываться в полноэкранном режиме</span>
+                </span>
+              </label>
+
+              <div class="stack-row" data-search="черный список процессов blacklist cs2 valorant">
+                <div class="field-label">Чёрный список процессов (по одному на строку):</div>
+                <textarea id="opt-blacklist" rows="5"></textarea>
+              </div>
+            </div>
+
+            <div class="group-card">
+              <div class="group-title">Файлы пользователя и кэш</div>
+              <div id="info-paths" class="paths-grid"></div>
+              <div class="btn-row">
+                <button id="btn-open-config" type="button" class="btn-secondary">Открыть папку конфига</button>
+              </div>
+            </div>
+          </section>
+
+          <section id="tab-theme" class="tab">
+            <div class="crumb">Настройки</div>
+            <h1 class="page-title">Общая тема</h1>
+            <div class="group-card">
+              <div id="global-preview"></div>
+              <div class="field-row" data-search="тема css оформление стиль">
+                <span class="field-label">Тема по умолчанию</span>
+                <select id="opt-theme" aria-label="Тема по умолчанию"></select>
+              </div>
+              <div class="btn-row">
+                <button id="btn-open-themes" type="button" class="btn-secondary">Открыть папку тем</button>
+              </div>
+            </div>
+            <div id="theme-summary" class="modules-list"></div>
+          </section>
+
+          <template id="preview-template">
+              <div class="preview-stage">
+                <div class="pv-window">
+                  <div class="pv-search">
+                    <span class="pv-dot"></span>
+                    <span>Поиск программ…</span>
+                  </div>
+                  <div class="pv-list">
+                    <div class="pv-item pv-active">
+                      <span class="pv-ico"></span>
+                      <span>Проводник</span>
+                      <span class="pv-badge">PIN</span>
+                    </div>
+                    <div class="pv-item">
+                      <span class="pv-ico muted"></span>
+                      <span>Терминал Windows</span>
+                      <span class="pv-badge uwp">UWP</span>
+                    </div>
+                    <div class="pv-item">
+                      <span class="pv-ico muted"></span>
+                      <span>Блокнот</span>
+                    </div>
+                    <div class="pv-item">
+                      <span class="pv-ico muted"></span>
+                      <span>Диспетчер задач</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+          </template>
+          <template id="module-template">
+            <section class="tab">
+              <div class="crumb">Настройки <span>›</span> Модули</div>
+              <h1 class="page-title"></h1>
+              <div class="group-card">
+                <div class="module-preview"></div>
+                <div class="field-row" data-search="своя тема оформление наследование">
+                  <span class="field-label">Тема модуля</span>
+                  <select class="module-theme" aria-label="Тема модуля"></select>
+                </div>
+              </div>
+            </section>
+          </template>
+
+          <div id="launcher-settings" hidden>
+            <div class="slider-row" id="launchpad-scale" data-search="масштаб значков размер иконок полноэкранный launchpad" hidden>
+              <span class="field-label">Масштаб значков</span>
+              <input type="range" id="opt-launchpad-scale" aria-label="Масштаб значков Launchpad" min="50" max="120" step="5" value="75" />
+              <span class="slider-val" id="val-launchpad-scale"></span>
+            </div>
+            <div class="slider-row" id="launcher-shadow" data-search="тень сила тени интенсивность прозрачность shadow">
+              <span class="field-label">Сила тени</span>
+              <input type="range" id="opt-shadow" aria-label="Сила тени лаунчера" min="0" max="100" step="1" value="35" />
+              <span class="slider-val" id="val-shadow"></span>
+            </div>
+            <div class="group-card">
+              <div class="group-title">Анимации лаунчера</div>
+              <div class="motion-block" data-search="анимация открытие появление скорость длительность">
+                <div class="field-row">
+                  <span class="field-label">Появление</span>
+                  <select id="opt-enter" aria-label="Появление"></select>
+                </div>
+                <div class="slider-row">
+                  <span class="field-label">Длительность</span>
+                  <input type="range" id="opt-enter-duration" aria-label="Длительность появления в миллисекундах" min="80" max="400" step="10" value="160" />
+                  <span class="slider-val" id="val-enter-duration"></span>
+                </div>
+              </div>
+              <div class="motion-block" data-search="анимация закрытие исчезновение пропадание скрытие скорость длительность">
+                <div class="field-row">
+                  <span class="field-label">Исчезновение</span>
+                  <select id="opt-exit" aria-label="Исчезновение"></select>
+                </div>
+                <div class="slider-row">
+                  <span class="field-label">Длительность</span>
+                  <input type="range" id="opt-exit-duration" aria-label="Длительность исчезновения в миллисекундах" min="80" max="400" step="10" value="160" />
+                  <span class="slider-val" id="val-exit-duration"></span>
+                </div>
+              </div>
+              <button class="btn-secondary" id="preview-motion" type="button">Показать анимации</button>
+            </div>
+            <div class="group-card">
+              <div class="group-title">Оформление окна</div>
+              <div class="field-row" data-search="эффект окна backdrop acrylic mica прозрачность">
+                <span class="field-label">Эффект окна:</span>
+                <select id="opt-backdrop">
+                  <option value="none">Без эффекта</option>
+                  <option value="acrylic">Acrylic</option>
+                  <option value="mica">Mica</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="group-card">
+              <div class="group-title">Вызов меню</div>
+
+              <div class="field-row" data-search="комбинация хоткей alt space registerhotkey">
+                <span class="field-label">Комбинация:</span>
+                <input type="text" id="opt-hotkey" placeholder="Alt+Space" />
+              </div>
+
+              <label class="check-row" data-search="перехват клавиши win explorer twinui пуск">
+                <input type="checkbox" id="opt-win-hook" />
+                <span class="check-box"></span>
+                <span class="check-text">
+                  <span class="check-label">Перехватывать одиночную клавишу Win</span>
+                  <span class="check-sub">
+                    <span class="tag-warn">explorer-mod</span>
+                    Перехватывает ShowStartView в twinui.pcshell.dll (fallback: WH_KEYBOARD_LL). Win+E/D/S/Tab работают нативно.
+                  </span>
+                </span>
+              </label>
+
+              <label class="check-row" data-search="перехват клика кнопка пуск панель задач explorer twinui">
+                <input type="checkbox" id="opt-start-btn-hook" />
+                <span class="check-box"></span>
+                <span class="check-text">
+                  <span class="check-label">Перехватывать клик по кнопке Пуск</span>
+                  <span class="check-sub">
+                    <span class="tag-warn">explorer-mod</span>
+                    ЛКМ открывает win-shell, ПКМ-меню Win+X сохраняется. При выходе DLL чисто выгружается из explorer.exe.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div class="group-card">
+              <div class="group-title">Программы и закрепления</div>
+
+              <div class="field-row" data-search="режим отображения только закреплённые все приложения список">
+                <span class="field-label">Показывать в меню:</span>
+                <select id="opt-display-mode">
+                  <option value="all">Все и закреплённые</option>
+                  <option value="pinned">Только закреплённые</option>
+                </select>
+              </div>
+
+              <div class="field-row" data-search="вид закреплённых квадратики плитки сетка список">
+                <span class="field-label">Вид закреплённых:</span>
+                <select id="opt-pinned-layout">
+                  <option value="grid">Сетка</option>
+                  <option value="list">Список</option>
+                </select>
+              </div>
+
+              <label class="check-row" data-search="деинсталляторы мусор uninstall удалить readme">
+                <input type="checkbox" id="opt-hide-uninstallers" />
+                <span class="check-box"></span>
+                <span class="check-text">
+                  <span class="check-label">Скрывать деинсталляторы и служебные ярлыки</span>
+                  <span class="check-sub">Фильтр по словам Uninstall, Удалить, Readme и т.п.</span>
+                </span>
+              </label>
+
+              <label class="check-row" data-search="uwp метка microsoft store">
+                <input type="checkbox" id="opt-uwp-badge" />
+                <span class="check-box"></span>
+                <span class="check-text">
+                  <span class="check-label">Показывать метку UWP</span>
+                  <span class="check-sub">Отмечать приложения из Microsoft Store</span>
+                </span>
+              </label>
+
+              <label class="check-row" data-search="кнопки питания выключение перезагрузка сон спящий режим power">
+                <input type="checkbox" id="opt-power-buttons" />
+                <span class="check-box"></span>
+                <span class="check-text">
+                  <span class="check-label">Показывать кнопки питания в меню</span>
+                  <span class="check-sub">Спящий режим, перезагрузка и выключение (мягко, без обновлений)</span>
+                </span>
+              </label>
+
+              <div class="slider-row" data-search="максимум строк лимит выдачи результатов">
+                <span class="field-label">Максимум строк:</span>
+                <input type="range" id="opt-max-results" min="10" max="300" step="5" value="60" />
+                <span class="slider-val" id="val-max-results">По умолчанию</span>
+              </div>
+            </div>
+
+            <div class="group-card">
+              <div class="group-title">Расположение</div>
+
+              <div class="field-row" data-search="позиция центр панель задач">
+                <span class="field-label">Позиция меню:</span>
+                <select id="opt-position">
+                  <option value="center">По центру экрана</option>
+                  <option value="taskbar">Возле панели задач</option>
+                </select>
+              </div>
+
+              <div class="field-row" data-search="монитор курсор основной">
+                <span class="field-label">Монитор:</span>
+                <select id="opt-monitor">
+                  <option value="cursor">Монитор с курсором</option>
+                  <option value="primary">Основной монитор</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="group-card">
+              <div class="group-title">Размеры и отступы</div>
+
+              <div class="slider-row" data-search="ширина width размер">
+                <span class="field-label">Ширина:</span>
+                <input type="range" id="opt-width" min="420" max="1200" step="10" value="660" />
+                <span class="slider-val" id="val-width">По умолчанию</span>
+              </div>
+
+              <div class="slider-row" data-search="высота height размер">
+                <span class="field-label">Высота:</span>
+                <input type="range" id="opt-height" min="320" max="1000" step="10" value="540" />
+                <span class="slider-val" id="val-height">По умолчанию</span>
+              </div>
+
+              <div class="slider-row" data-search="смещение вертикаль offset_y отступ">
+                <span class="field-label">Смещение Y:</span>
+                <input type="range" id="opt-offset-y" min="-400" max="400" step="5" value="0" />
+                <span class="slider-val" id="val-offset-y">По умолчанию</span>
+              </div>
+
+              <div class="btn-row">
+                <button id="btn-reset-window" type="button" class="btn-secondary">Сбросить</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <footer class="save-bar">
+          <span id="save-status" role="status" class="save-status"></span>
+          <button id="btn-save" disabled type="button" class="btn-primary">Сохранить настройки</button>
+        </footer>
+      </main>
+    </div>
+
+    <dialog id="changelog" aria-labelledby="changelog-title">
+      <form method="dialog">
+        <h2 id="changelog-title">Что нового</h2>
+        <button aria-label="Закрыть" autofocus>×</button>
+      </form>
+      <div id="release-notes"></div>
+    </dialog>
+    <script src="motion.js"></script>
+    <script src="settings.js"></script>
+  </body>
+</html>

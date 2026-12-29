@@ -1,0 +1,13 @@
+[package]
+name = "win-shell-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "win-shell-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+win-shell-core = { path = "../core" }

@@ -1,0 +1,113 @@
+/* Launchpad — полноэкранный каталог с постраничной навигацией. */
+:root {
+  --launcher-layout: launchpad;
+  --bg: #182335a8;
+  --bg-elevated: #ffffff16;
+  --bg-hover: #ffffff16;
+  --bg-selected: #ffffff27;
+  --border: #ffffff36;
+  --border-accent: #ffffff75;
+  --text: #fff;
+  --text-muted: #ffffffe0;
+  --text-selected: #fff;
+  --accent: #a4d8ff;
+  --accent-soft: #ffffff1a;
+  --danger: #ffa8ae;
+  --popup: #222a36;
+  --radius-window: 0px;
+  --radius-item: 16px;
+  --columns: 7;
+  --rows: 5;
+  --icon-size: clamp(40px, min(5.3vw, 8vh), 128px);
+  --icon-gap: clamp(6px, 1.15vh, 19px);
+  --label-size: clamp(12px, min(.98vw, 1.5vh), 24px);
+  --search-width: clamp(225px, 17.4vw, 460px);
+  --search-height: clamp(30px, 3vh, 48px);
+  --search-font: clamp(15px,1.75vh,28px);
+  --menu-top: calc(2.8vh + var(--search-height) / 2 - 16px);
+  --menu-right: 2.5vw;
+}
+@media (max-width: 920px) { :root { --columns: 5; } }
+@media (max-width: 620px) { :root { --columns: 4; } }
+@media (max-width: 420px) { :root { --columns: 3; } }
+@media (max-height: 639px) { :root { --rows: 4; } }
+@media (max-height: 479px) { :root { --rows: 3; } }
+@media (max-height: 359px) { :root { --rows: 2; } }
+body[data-backdrop] .shell {
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(180deg,#b2b1aa73,transparent 28%,#130e0491 92%),
+    radial-gradient(ellipse at 49% 96%,#73450f80,transparent 56%),
+    radial-gradient(ellipse at 10% 27%,#204c8bb0,transparent 39%),
+    linear-gradient(135deg,#31363691,#16233380 65%,#2828237d);
+}
+body[data-backdrop="none"] .shell { background-color: #182433c9; }
+#motion-base { border-radius: 0; }
+body[data-backdrop] .search-bar {
+  position: relative;
+  width: var(--search-width);
+  height: var(--search-height);
+  margin: 2.8vh auto 0;
+  padding: 0;
+  flex: none;
+  border: 1px solid #ffffff48;
+  background: #ffffff12;
+  border-radius: 6px;
+}
+.search-icon {
+  position: absolute;
+  width: clamp(16px,1.42vh,23px);
+  height: auto;
+  color: #fff;
+  left: calc(50% - var(--search-font) * 1.15);
+  transform: translateX(-100%);
+  pointer-events: none;
+}
+.search-bar:has(input:not(:placeholder-shown)) .search-icon { display: none; }
+#search-input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px;
+  text-align: center;
+  font-size: var(--search-font);
+  font-weight: 400;
+}
+#search-input:placeholder-shown { padding-left: calc(10px + 1.35em); }
+#search-input::placeholder {
+  color: #ffffffb0;
+  font-size: inherit;
+}
+.content { padding: 0 6.25vw; margin-top: 3.2vh; flex: 0 0 79vh; }
+#pinned-section, .pinned-grid { height: 100%; }
+.pinned-grid { grid-template-rows: repeat(var(--rows),minmax(0,1fr)); }
+.app-grid .pin-tile { height: fit-content; padding: 6px 4px 8px; width: 100%; }
+.pin-tile .pin-name { text-shadow: 0 1px 4px #000a; }
+.pin-tile .fallback-icon { color: white; background: linear-gradient(145deg,#77bcff,#2a4fab); }
+#grid-pages {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: none;
+  height: 4vh;
+  overflow: hidden;
+}
+#grid-pages button {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  height: 100%;
+  width: clamp(18px,1.5vw,36px);
+}
+#grid-pages button::before {
+  content: "";
+  width: clamp(8px,.86vh,14px);
+  aspect-ratio: 1;
+  background: #ffffff45;
+  border-radius: 50%;
+}
+#grid-pages button:hover::before { background: #ffffff96; }
+#grid-pages button[aria-current=page]::before { background: white; }
+#list-section, #calc-section, #run-section { max-width: 660px; margin: auto; }

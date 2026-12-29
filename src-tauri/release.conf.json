@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../target/release/win-shell-cli.exe": "win-shell-cli.exe",
+      "../target/release/win_shell_explorer.dll": "win_shell_explorer.dll"
+    }
+  }
+}

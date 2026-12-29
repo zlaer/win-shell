@@ -1,0 +1,999 @@
+use parking_lot::RwLock;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use win_shell_core::apps::AppEntry;
+use win_shell_core::config::{
+    Animation, Config, FrecencyState, MonitorTarget, PinnedList, WindowPosition,
+};
+use win_shell_core::hotkey::HotkeyService;
+use win_shell_core::hotkey::LauncherTrigger;
+use win_shell_core::module::{EventBus, ModuleRegistry, ShellEvent};
+use win_shell_core::AppPaths;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE,
+    DWMWA_CAPTION_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, SetActiveWindow, SetFocus, VK_LBUTTON, VK_RBUTTON,
+};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumChildWindows, FindWindowW, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+    GetWindowLongW, IsWindowVisible, SendMessageW, SetWindowLongW, GWL_EXSTYLE, GWL_STYLE,
+    STYLESTRUCT, WM_NCDESTROY, WM_STYLECHANGING, WS_CAPTION, WS_EX_WINDOWEDGE,
+    SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, WM_SETFOCUS,
+};
+
+pub struct SharedState {
+    pub transition: LauncherTransition,
+    pub shadow: crate::shadow::LauncherShadow,
+    pub paths: AppPaths,
+    pub config: RwLock<Config>,
+    pub pinned: RwLock<PinnedList>,
+    pub frecency: RwLock<FrecencyState>,
+    pub apps: RwLock<Vec<AppEntry>>,
+    pub events: Arc<EventBus>,
+    pub modules: RwLock<ModuleRegistry>,
+    pub hotkey: RwLock<Option<HotkeyService>>,
+    pub general_for_hotkey: Arc<RwLock<win_shell_core::config::GeneralConfig>>,
+}
+
+// Ответ WebView и резервный таймер действуют только для своего закрытия.
+#[derive(Default)]
+pub struct LauncherTransition(parking_lot::Mutex<TransitionState>);
+
+#[derive(Default)]
+struct TransitionState {
+    token: u32,
+    closing: bool,
+    opened: bool,
+    stable_samples: u8,
+    settling: bool,
+    pending_blur: bool,
+    return_to_settings: bool,
+    last_hide: &'static str,
+}
+
+impl LauncherTransition {
+    fn show(&self, settings_active: bool) -> u32 {
+        let mut state = self.0.lock();
+        // Повторное нажатие в середине закрытия продолжает тот же сеанс.
+        if !state.opened && !state.closing {
+            state.return_to_settings = settings_active;
+        } else {
+            state.return_to_settings |= settings_active;
+        }
+        state.token = state.token.wrapping_add(1);
+        state.opened = true;
+        state.stable_samples = 0;
+        state.settling = true;
+        state.pending_blur = false;
+        state.closing = false;
+        state.token
+    }
+
+    // Только подтверждённая активация разрешает автоскрытие при потере фокуса.
+    // Два последовательных наблюдения исключают мгновенный возврат в Пуск.
+    fn observe_focus(&self, id: u32, focused: bool) -> bool {
+        let mut state = self.0.lock();
+        if !state.opened || state.token != id || !state.settling {
+            return false;
+        }
+        state.stable_samples = if focused { state.stable_samples + 1 } else { 0 };
+        if state.stable_samples == 2 {
+            state.settling = false;
+            return true;
+        }
+        false
+    }
+
+    fn current(&self, id: u32) -> bool {
+        let state = self.0.lock();
+        state.opened && state.token == id
+    }
+
+    fn settle(&self, id: u32) -> bool {
+        let mut state = self.0.lock();
+        if state.token != id || !state.opened {
+            return false;
+        }
+        state.settling = false;
+        true
+    }
+
+    // Focused(false) и уведомление Windows нередко описывают один переход.
+    fn queue_blur(&self) -> Option<u32> {
+        let mut state = self.0.lock();
+        if !state.opened || state.settling || state.pending_blur {
+            return None;
+        }
+        state.pending_blur = true;
+        Some(state.token)
+    }
+
+    fn take_blur(&self, id: u32) -> bool {
+        let mut state = self.0.lock();
+        state.token == id && std::mem::take(&mut state.pending_blur)
+    }
+
+    pub fn status(&self) -> String {
+        let state = self.0.lock();
+        let phase = if state.closing {
+            "closing"
+        } else if state.opened {
+            "open"
+        } else {
+            "hidden"
+        };
+        format!(
+            "launcher={phase} transition={} last_hide={} settling={} focused={}",
+            state.token,
+            state.last_hide,
+            state.opened && state.settling,
+            launcher_has_focus()
+        )
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.0.lock().closing
+    }
+
+    fn begin_hide(&self, reason: &'static str) -> Option<u32> {
+        let mut state = self.0.lock();
+        if !state.opened {
+            return None;
+        }
+        state.opened = false;
+        state.last_hide = reason;
+        state.closing = true;
+        state.token = state.token.wrapping_add(1);
+        Some(state.token)
+    }
+
+    fn finish(&self, token: u32) -> Option<bool> {
+        let mut state = self.0.lock();
+        if !state.closing || state.token != token {
+            return None;
+        }
+        state.closing = false;
+        Some(std::mem::take(&mut state.return_to_settings) && state.last_hide != "blur")
+    }
+}
+
+#[test]
+fn start_waits_for_stable_focus_instead_of_closing_on_failed_activation() {
+    let transition = LauncherTransition::default();
+    let id = transition.show(false);
+    for focused in [false, true, false, false, true] {
+        assert!(!transition.observe_focus(id, focused));
+        assert!(transition.queue_blur().is_none());
+    }
+    assert!(transition.observe_focus(id, true));
+    assert_eq!(transition.queue_blur(), Some(id));
+    let next = transition.show(false);
+    assert!(!transition.observe_focus(id, true));
+    assert!(!transition.observe_focus(next, true));
+    assert!(transition.queue_blur().is_none());
+}
+
+#[test]
+fn blur_is_coalesced_and_scoped_to_one_opening() {
+    let transition = LauncherTransition::default();
+    let first = transition.show(false);
+    assert!(transition.queue_blur().is_none());
+    assert!(transition.settle(first));
+    assert_eq!(transition.queue_blur(), Some(first));
+    assert!(transition.queue_blur().is_none());
+    transition.begin_hide("toggle").unwrap();
+    let second = transition.show(false);
+    assert!(!transition.settle(first));
+    assert!(transition.settle(second));
+    assert_eq!(transition.queue_blur(), Some(second));
+    assert!(!transition.take_blur(first));
+    assert!(transition.take_blur(second));
+}
+
+#[test]
+fn reopening_cancels_pending_hide_and_ignores_stale_completions() {
+    let transition = LauncherTransition::default();
+    let opening = transition.show(true);
+    let first = transition.begin_hide("toggle").unwrap();
+    assert!(transition.begin_hide("blur").is_none());
+    assert_ne!(transition.show(false), opening);
+    assert!(!transition.is_closing());
+    let second = transition.begin_hide("toggle").unwrap();
+    assert_eq!(transition.finish(first), None);
+    assert!(transition.is_closing());
+    assert_eq!(transition.finish(second), Some(true));
+    assert_eq!(transition.finish(second), None);
+    assert!(transition.begin_hide("blur").is_none());
+    transition.show(false);
+    let third = transition.begin_hide("toggle").unwrap();
+    assert_eq!(transition.finish(third), Some(false));
+    transition.show(true);
+    let blur = transition.begin_hide("blur").unwrap();
+    assert_eq!(transition.finish(blur), Some(false));
+}
+
+pub fn settings_has_focus(app: &AppHandle) -> bool {
+    app.get_webview_window("settings")
+        .and_then(|win| win.hwnd().ok())
+        .is_some_and(|hwnd| {
+            win_shell_core::hotkey::is_same_root_window(
+                unsafe { GetForegroundWindow().0 as usize },
+                hwnd.0 as usize,
+            )
+        })
+}
+
+// После SW_HIDE Windows может уже активировать постороннее окно. Передаём
+// фокус заранее, только если пользователь не перешёл в другую программу.
+fn restore_settings(app: &AppHandle, launcher: usize) {
+    let Some(raw) = app.get_webview_window("settings").and_then(|win| win.hwnd().ok()) else {
+        return;
+    };
+    unsafe {
+        let hwnd = HWND(raw.0);
+        let fg = GetForegroundWindow().0 as usize;
+        if (fg == 0
+            || win_shell_core::hotkey::is_same_root_window(fg, launcher)
+            || win_shell_core::hotkey::is_shell_start_window(fg))
+            && IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+        {
+            let _ = SetForegroundWindow(hwnd);
+            let _ = BringWindowToTop(hwnd);
+        }
+    }
+}
+
+unsafe extern "system" fn find_wry_child_proc(child: HWND, lparam: LPARAM) -> BOOL {
+    let mut cls = [0u16; 64];
+    let len = GetClassNameW(child, &mut cls) as usize;
+    if len > 0 {
+        let name = String::from_utf16_lossy(&cls[..len]);
+        if name == "WRY_WEBVIEW" {
+            let out = lparam.0 as *mut usize;
+            *out = child.0 as usize;
+            return BOOL(0);
+        }
+    }
+    BOOL(1)
+}
+
+unsafe fn find_wry_webview_hwnd(root: HWND) -> Option<HWND> {
+    let mut found: usize = 0;
+    let _ = EnumChildWindows(
+        root,
+        Some(find_wry_child_proc),
+        LPARAM(&mut found as *mut usize as isize),
+    );
+    (found != 0).then_some(HWND(found as *mut _))
+}
+
+/// Активирует фокус внутри ICoreWebView2Controller через официальный обработчик WM_SETFOCUS в wry
+/// (`controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)`).
+/// НЕ вызывать SetFocus напрямую на Chrome_RenderWidgetHostHWND — это ломает фокус документа в WebView2!
+pub unsafe fn focus_webview_controller(root: HWND) {
+    if root.0.is_null() {
+        return;
+    }
+    let _ = SetFocus(root);
+    if let Some(wry_hwnd) = find_wry_webview_hwnd(root) {
+        let _ = SetFocus(wry_hwnd);
+        let _ = SendMessageW(wry_hwnd, WM_SETFOCUS, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Запрашивает активацию и сверяет фактическое окно на переднем плане.
+pub unsafe fn force_foreground(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    if SetForegroundWindow(hwnd).as_bool()
+        && win_shell_core::hotkey::is_same_root_window(
+            GetForegroundWindow().0 as usize,
+            hwnd.0 as usize,
+        )
+    {
+        let _ = SetActiveWindow(hwnd);
+        return true;
+    }
+    let fg = GetForegroundWindow();
+    let cur_thread = GetCurrentThreadId();
+    let mut target_thread = if !fg.0.is_null() {
+        GetWindowThreadProcessId(fg, None)
+    } else {
+        0
+    };
+    if target_thread == 0 {
+        let tray_cls: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+        if let Ok(tray) = FindWindowW(windows::core::PCWSTR(tray_cls.as_ptr()), None) {
+            if !tray.0.is_null() {
+                target_thread = GetWindowThreadProcessId(tray, None);
+            }
+        }
+    }
+    let attached = if target_thread != 0 && target_thread != cur_thread {
+        AttachThreadInput(cur_thread, target_thread, true).as_bool()
+    } else {
+        false
+    };
+    let _ = BringWindowToTop(hwnd);
+    let _ = SetForegroundWindow(hwnd);
+    let _ = SetActiveWindow(hwnd);
+    if attached {
+        let _ = AttachThreadInput(cur_thread, target_thread, false);
+    }
+    win_shell_core::hotkey::is_same_root_window(GetForegroundWindow().0 as usize, hwnd.0 as usize)
+}
+
+/// Позиционирует окно лаунчера с учётом DPI, выбранного монитора и положения панели задач.
+pub fn position_and_show_launcher(app: &AppHandle, state: &SharedState) {
+    show_launcher(app, state, false);
+}
+
+fn show_launcher(app: &AppHandle, state: &SharedState, from_start: bool) {
+    if !state.config.read().launcher_enabled() {
+        open_settings_window(app);
+        return;
+    }
+    let Some(win) = app.get_webview_window("launcher") else {
+        return;
+    };
+
+    // Запоминаем предыдущее обычное окно, чтобы при скрытии не отдавать фокус скрытому SearchHost.
+    let our_hwnd = win.hwnd().map(|h| h.0 as usize).unwrap_or(0);
+    if our_hwnd != 0 {
+        win_shell_core::hotkey::set_launcher_hwnd(our_hwnd);
+    }
+    let mut prev_fg = 0usize;
+    unsafe {
+        let fg = GetForegroundWindow().0 as usize;
+        if fg != 0 && fg != our_hwnd {
+            prev_fg = fg;
+            win_shell_core::hotkey::set_safe_prev_fg(fg);
+        }
+    }
+
+    let config = state.config.read();
+    let theme = crate::commands::launcher_theme(&state.paths.themes_dir, &config);
+    let fullscreen = theme == "aurora-launchpad";
+    let frost = is_frost(theme);
+    let cfg = config.window.clone();
+    drop(config);
+    let opening = state.transition.show(settings_has_focus(app));
+    apply_launcher_geometry(&win, &cfg, fullscreen);
+    let radius = if frost { crate::shadow::FROST_RADIUS } else { 8 };
+
+    // Ставим отметку ДО win.show(), чтобы транзиторный Focused(false) во время показа не закрыл окно мгновенно.
+    win_shell_core::hotkey::mark_launcher_shown();
+    let _ = win.show();
+    if let Ok(hwnd) = win.hwnd() {
+        state.shadow.show(HWND(hwnd.0), if fullscreen { 0 } else { cfg.shadow_strength }, radius);
+    }
+
+    // Сначала делаем внешнее окно foreground, и затем вызываем MoveFocus внутри ICoreWebView2Controller.
+    if let Ok(hwnd_val) = win.hwnd() {
+        let hwnd = HWND(hwnd_val.0);
+        unsafe {
+            if from_start {
+                activate_from_start(hwnd);
+            } else {
+                let _ = force_foreground(hwnd);
+                focus_webview_controller(hwnd);
+            }
+        }
+    }
+
+    let _ = win.emit(
+        "launcher-opened",
+        (cfg.enter_animation, cfg.enter_animation_ms.clamp(80, 400)),
+    );
+    state.events.emit(ShellEvent::LauncherShow);
+
+    if from_start {
+        wait_for_start_focus(app, opening, our_hwnd);
+        return;
+    }
+
+    // При вызове горячей клавишей возможна короткая передача фокуса WebView.
+    // Дожидаемся окончания входной анимации, затем сверяем реальный foreground.
+    let settle_ms = if cfg.enter_animation == Animation::None {
+        200
+    } else {
+        cfg.enter_animation_ms.clamp(160, 400) + 60
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        for (delay, final_check) in [(45, false), (settle_ms - 45, true)] {
+            std::thread::sleep(Duration::from_millis(delay as u64));
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let state = h.state::<Arc<SharedState>>();
+                if !state.transition.current(opening) {
+                    return;
+                }
+                let hwnd = HWND(our_hwnd as *mut _);
+                let fg = unsafe { GetForegroundWindow().0 as usize };
+                let ours = win_shell_core::hotkey::is_same_root_window(fg, our_hwnd);
+                if !ours
+                    && (fg == 0
+                        || fg == prev_fg
+                        || win_shell_core::hotkey::is_shell_start_window(fg))
+                {
+                    unsafe {
+                        if force_foreground(hwnd) {
+                            focus_webview_controller(hwnd);
+                        }
+                    }
+                }
+                if final_check && state.transition.settle(opening) {
+                    check_launcher_focus(&h);
+                }
+            });
+        }
+    });
+}
+
+// Запрос на переключение поступил от пользователя через Пуск. Сначала
+// активируем само окно, и только после этого передаём ввод в WebView2.
+unsafe fn activate_from_start(hwnd: HWND) {
+    if force_foreground(hwnd) {
+        focus_webview_controller(hwnd);
+    }
+}
+
+// При Win Windows может ещё держать фокус на панели задач, даже когда
+// win.show() уже вернул успех. Таймер не является подтверждением активации.
+fn wait_for_start_focus(app: &AppHandle, opening: u32, hwnd: usize) {
+    let handle = app.clone();
+    let shared = app.state::<Arc<SharedState>>().inner().clone();
+    std::thread::spawn(move || {
+        let mut elapsed = Duration::ZERO;
+        let mut retries = [45, 130, 280, 500].into_iter().peekable();
+        let mut mouse_down = mouse_pressed();
+        let mut was_focused = false;
+        while shared.transition.current(opening) {
+            let delay = Duration::from_millis(if elapsed.as_millis() < 600 { 20 } else { 40 });
+            std::thread::sleep(delay);
+            elapsed += delay;
+            let down = mouse_pressed();
+            let clicked = down && !mouse_down;
+            mouse_down = down;
+            if !shared.transition.current(opening) {
+                break;
+            }
+            let focused = launcher_has_focus();
+            if focused && !was_focused {
+                let h = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    if h.state::<Arc<SharedState>>().transition.current(opening)
+                        && launcher_has_focus()
+                    {
+                        unsafe { focus_webview_controller(HWND(hwnd as *mut _)) };
+                        if let Some(win) = h.get_webview_window("launcher") {
+                            let _ = win.emit("launcher-focus", ());
+                        }
+                    }
+                });
+            }
+            was_focused = focused;
+            if clicked && !focused {
+                let h = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    let state = h.state::<Arc<SharedState>>();
+                    if state.transition.settle(opening) {
+                        check_launcher_focus(&h);
+                    }
+                });
+                break;
+            }
+            if elapsed.as_millis() >= 350 && shared.transition.observe_focus(opening, focused) {
+                break;
+            }
+            if retries.peek().is_some_and(|&ms| elapsed.as_millis() >= ms) {
+                retries.next();
+                if focused {
+                    continue;
+                }
+                let h = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    let state = h.state::<Arc<SharedState>>();
+                    if !state.transition.current(opening) || launcher_has_focus() || mouse_pressed()
+                    {
+                        return;
+                    }
+                    unsafe { activate_from_start(HWND(hwnd as *mut _)) };
+                });
+            }
+        }
+    });
+}
+
+fn mouse_pressed() -> bool {
+    unsafe {
+        GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0
+    }
+}
+
+fn launcher_has_focus() -> bool {
+    let fg = unsafe { GetForegroundWindow().0 as usize };
+    win_shell_core::hotkey::is_same_root_window(fg, win_shell_core::hotkey::get_launcher_hwnd())
+}
+
+pub fn check_launcher_focus(app: &AppHandle) {
+    if launcher_has_focus() {
+        return;
+    }
+    let state = app.state::<Arc<SharedState>>();
+    let Some(opening) = state.transition.queue_blur() else {
+        return;
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(55));
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let state = h.state::<Arc<SharedState>>();
+            if !state.transition.take_blur(opening) || launcher_has_focus() {
+                return;
+            }
+            let fg = unsafe { GetForegroundWindow().0 as usize };
+            if fg == 0 {
+                return;
+            }
+            if win_shell_core::hotkey::should_suppress_start_popup()
+                && win_shell_core::hotkey::is_shell_start_window(fg)
+            {
+                let hwnd = HWND(win_shell_core::hotkey::get_launcher_hwnd() as *mut _);
+                if unsafe { force_foreground(hwnd) } {
+                    return;
+                }
+            }
+            request_hide(&h, "blur");
+        });
+    });
+}
+
+pub fn hide_launcher(app: &AppHandle) {
+    request_hide(app, "command");
+}
+
+fn request_hide(app: &AppHandle, reason: &'static str) {
+    let state = app.state::<Arc<SharedState>>();
+    let Some(win) = app.get_webview_window("launcher") else {
+        return;
+    };
+    if !win.is_visible().unwrap_or(false) {
+        return;
+    }
+    let Some(token) = state.transition.begin_hide(reason) else {
+        return;
+    };
+    win_shell_core::hotkey::set_launcher_visible(false);
+    let cfg = state.config.read().window.clone();
+    let duration = if cfg.exit_animation == Animation::None {
+        0
+    } else {
+        cfg.exit_animation_ms.clamp(80, 400)
+    };
+    if win
+        .emit("launcher-closing", (cfg.exit_animation, duration, token))
+        .is_err()
+        || duration == 0
+    {
+        finish_launcher_hide(app, token);
+        return;
+    }
+    // Если WebView ещё загружается или не отвечает, всё равно закрываем окно.
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(duration as u64 + 150));
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || finish_launcher_hide(&h, token));
+    });
+}
+
+pub fn finish_launcher_hide(app: &AppHandle, token: u32) {
+    let state = app.state::<Arc<SharedState>>();
+    let Some(return_to_settings) = state.transition.finish(token) else {
+        return;
+    };
+    state.shadow.hide();
+    let mut our_hwnd = 0usize;
+    let mut was_visible = false;
+    if let Some(win) = app.get_webview_window("launcher") {
+        our_hwnd = win.hwnd().map(|h| h.0 as usize).unwrap_or(0);
+        was_visible = win.is_visible().unwrap_or(false);
+        if was_visible {
+            if return_to_settings {
+                restore_settings(app, our_hwnd);
+            }
+            let _ = win.hide();
+        }
+    }
+    if !was_visible {
+        return;
+    }
+
+    // Если после скрытия фокус ушёл на SearchHost/StartMenuExperienceHost или пустоту —
+    // возвращаем его в последнее обычное окно.
+    let prev = win_shell_core::hotkey::get_safe_prev_fg();
+    if prev != 0 {
+        unsafe {
+            let now_fg = GetForegroundWindow().0 as usize;
+            if (now_fg == 0
+                || now_fg == our_hwnd
+                || win_shell_core::hotkey::is_shell_start_window(now_fg))
+                && IsWindow(HWND(prev as *mut _)).as_bool()
+                && IsWindowVisible(HWND(prev as *mut _)).as_bool()
+                && !IsIconic(HWND(prev as *mut _)).as_bool()
+            {
+                let _ = SetForegroundWindow(HWND(prev as *mut _));
+            }
+        }
+    }
+
+    if let Some(state) = app.try_state::<Arc<SharedState>>() {
+        state.events.emit(ShellEvent::LauncherHide);
+    }
+}
+
+pub fn toggle_launcher(app: &AppHandle, state: &SharedState) {
+    toggle_from(app, state, LauncherTrigger::Shortcut);
+}
+
+pub fn toggle_from(app: &AppHandle, state: &SharedState, source: LauncherTrigger) {
+    let Some(win) = app.get_webview_window("launcher") else {
+        return;
+    };
+    let visible = win.is_visible().unwrap_or(false);
+    if visible && !state.transition.is_closing() {
+        request_hide(app, "toggle");
+    } else {
+        show_launcher(app, state, source == LauncherTrigger::Start);
+    }
+}
+
+pub fn open_settings_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn apply_launcher_geometry(
+    win: &WebviewWindow,
+    cfg: &win_shell_core::config::WindowConfig,
+    fullscreen: bool,
+) {
+    let Ok(hwnd_raw) = win.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(hwnd_raw.0);
+
+    unsafe {
+        let monitor = match cfg.monitor {
+            MonitorTarget::Cursor => {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+            }
+            MonitorTarget::Primary => {
+                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+            }
+        };
+
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            return;
+        }
+
+        let mut dpi_x = 96u32;
+        let mut dpi_y = 96u32;
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+        let scale = (dpi_x as f64 / 96.0).max(1.0);
+
+        let work: RECT = mi.rcWork;
+        let full: RECT = mi.rcMonitor;
+        if fullscreen {
+            let _ = SetWindowPos(
+                hwnd, HWND_TOPMOST, full.left, full.top,
+                full.right - full.left, full.bottom - full.top, SWP_NOACTIVATE,
+            );
+            return;
+        }
+
+        let width_px = ((cfg.width.clamp(420, 1200) as f64) * scale).round() as i32;
+        let max_w = (work.right - work.left - 24).max(360);
+        let width_px = width_px.min(max_w);
+
+        let height_px = ((cfg.max_height.clamp(320, 1000) as f64) * scale).round() as i32;
+        let max_h = (work.bottom - work.top - 24).max(280);
+        let height_px = height_px.min(max_h);
+
+        let margin = (14.0 * scale).round() as i32;
+        let offset_y = ((cfg.offset_y as f64) * scale).round() as i32;
+
+        let x = work.left + ((work.right - work.left) - width_px) / 2;
+        let y = match cfg.position {
+            WindowPosition::Center => {
+                work.top + ((work.bottom - work.top) - height_px) / 2 + offset_y
+            }
+            WindowPosition::Taskbar => {
+                // Определяем, у какого края находится панель задач, сравнивая rcWork и rcMonitor.
+                let top_bar = work.top > full.top;
+                let bottom_bar = work.bottom < full.bottom;
+                if top_bar && !bottom_bar {
+                    work.top + margin + offset_y
+                } else {
+                    work.bottom - height_px - margin + offset_y
+                }
+            }
+        };
+
+        // Не пересоздаём поверхность WebView при повторном открытии в том же размере.
+        let mut current = RECT::default();
+        let mut flags = SWP_NOACTIVATE;
+        if GetWindowRect(hwnd, &mut current).is_ok() {
+            if current.right - current.left == width_px && current.bottom - current.top == height_px
+            {
+                flags |= SWP_NOSIZE;
+            }
+            if current.left == x && current.top == y {
+                flags |= SWP_NOMOVE;
+            }
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            width_px,
+            height_px,
+            flags,
+        );
+    }
+}
+
+fn is_frost(theme: &str) -> bool {
+    matches!(theme, "frost-panel" | "frost-panel-dark")
+}
+
+// tao заново задаёт стили при show() и hide(). Меняем их до применения,
+// пока Windows ещё не нарисовала заголовок за прозрачным WebView.
+unsafe extern "system" fn frost_frame_proc(
+    hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(frost_frame_proc), id);
+    }
+    let result = DefSubclassProc(hwnd, msg, wp, lp);
+    if msg == WM_STYLECHANGING && lp.0 != 0 {
+        let style = &mut *(lp.0 as *mut STYLESTRUCT);
+        match wp.0 as i32 {
+            n if n == GWL_STYLE.0 => style.styleNew &= !WS_CAPTION.0,
+            n if n == GWL_EXSTYLE.0 => style.styleNew &= !WS_EX_WINDOWEDGE.0,
+            _ => {}
+        }
+    }
+    result
+}
+
+fn set_frost_frame_filter(hwnd: HWND, enabled: bool) {
+    const ID: usize = 1;
+    unsafe {
+        let mut saved = 0;
+        let installed = GetWindowSubclass(hwnd, Some(frost_frame_proc), ID, Some(&mut saved));
+        if installed.as_bool() == enabled {
+            return;
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if enabled {
+            // Сохраняем только биты рамки, не затрагивая видимость и фокус.
+            let frame = (style & WS_CAPTION.0) | (ex & WS_EX_WINDOWEDGE.0);
+            if !SetWindowSubclass(hwnd, Some(frost_frame_proc), ID, frame as usize).as_bool() {
+                log::warn!("Не удалось отключить рамку Frost");
+            }
+            SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_CAPTION.0) as i32);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_WINDOWEDGE.0) as i32);
+        } else {
+            let _ = RemoveWindowSubclass(hwnd, Some(frost_frame_proc), ID);
+            SetWindowLongW(hwnd, GWL_STYLE, (style | (saved as u32 & WS_CAPTION.0)) as i32);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | (saved as u32 & WS_EX_WINDOWEDGE.0)) as i32);
+        }
+    }
+}
+
+#[test]
+fn frost_frame_stays_off_during_style_changes_and_restores() {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    unsafe {
+        let style = (WS_POPUP | WS_CAPTION | WS_CLIPSIBLINGS).0 as i32;
+        let ex = WS_EX_WINDOWEDGE | WS_EX_TOOLWINDOW;
+        let hwnd = CreateWindowExW(
+            ex, w!("STATIC"), None, WS_POPUP | WS_CAPTION,
+            0, 0, 420, 390, None, None, None, None,
+        ).unwrap();
+        for _ in 0..3 {
+            set_frost_frame_filter(hwnd, true);
+            SetWindowLongW(hwnd, GWL_STYLE, style);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, ex.0 as i32);
+            assert_eq!(GetWindowLongW(hwnd, GWL_STYLE) as u32, style as u32 & !WS_CAPTION.0);
+            assert_eq!(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32, WS_EX_TOOLWINDOW.0);
+        }
+        set_frost_frame_filter(hwnd, false);
+        assert_eq!(GetWindowLongW(hwnd, GWL_STYLE), style);
+        assert_eq!(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32, ex.0);
+        DestroyWindow(hwnd).unwrap();
+    }
+}
+
+// Системная подложка видна за радиусом WebView, а область GDI не сглаживает края.
+// У Frost весь контур, включая прозрачные углы, рисует один слой WebView.
+fn native_backdrop<'a>(theme: &str, backdrop: &'a str) -> &'a str {
+    if is_frost(theme) { "none" } else { backdrop }
+}
+
+#[test]
+fn frost_uses_webview_surface_only() {
+    for effect in ["acrylic", "mica", "auto", "none"] {
+        assert_eq!(native_backdrop("frost-panel", effect), "none");
+        assert_eq!(native_backdrop("frost-panel-dark", effect), "none");
+        assert_eq!(native_backdrop("start-graphite", effect), effect);
+    }
+}
+
+#[repr(C)]
+struct Margins {
+    cx_left_width: i32,
+    cx_right_width: i32,
+    cy_top_height: i32,
+    cy_bottom_height: i32,
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmExtendFrameIntoClientArea(hwnd: HWND, p_mar_inset: *const Margins) -> i32;
+}
+
+pub fn apply_dwm_style(win: &WebviewWindow, themes_dir: &std::path::Path, cfg: &Config) {
+    let theme = crate::commands::launcher_theme(themes_dir, cfg);
+    let backdrop = native_backdrop(theme, &cfg.window.backdrop);
+    let frost = is_frost(theme);
+    let Ok(hwnd_raw) = win.hwnd() else {
+        return;
+    };
+    unsafe {
+        let hwnd = HWND(hwnd_raw.0);
+
+        // Отключаем стандартную DWM-анимацию скрытия/показа: убирает рывки при закрытии прозрачного WebView2.
+        let disable_transitions: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &disable_transitions as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        set_frost_frame_filter(hwnd, frost);
+        let border = if frost { DWMWA_COLOR_NONE } else { DWMWA_COLOR_DEFAULT };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let corner = if frost { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        let backdrop_type = match backdrop {
+            "acrylic" => DWMSBT_TRANSIENTWINDOW,
+            "mica" => DWMSBT_MAINWINDOW,
+            "auto" => DWMSBT_AUTO,
+            _ => DWMSBT_NONE,
+        };
+        // Расширяем только нижний край на 1px (cyTopHeight = 0), чтобы включить DWM-поверхность
+        // без призрачных кнопок «— □ ×» и серой шапки заголовка.
+        let margins = if backdrop == "none" {
+            Margins {
+                cx_left_width: 0,
+                cx_right_width: 0,
+                cy_top_height: 0,
+                cy_bottom_height: 0,
+            }
+        } else {
+            Margins {
+                cx_left_width: 0,
+                cx_right_width: 0,
+                cy_top_height: 0,
+                cy_bottom_height: 1,
+            }
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop_type as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            HWND::default(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+/// Тёмный заголовок окна настроек в тон графитовой темы (#1e1e1e).
+pub fn apply_settings_dwm_style(win: &WebviewWindow) {
+    let Ok(hwnd_raw) = win.hwnd() else {
+        return;
+    };
+    unsafe {
+        let hwnd = HWND(hwnd_raw.0);
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let caption_color: u32 = 0x001E_1E1E;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &caption_color as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let text_color: u32 = 0x00EC_ECEC;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            &text_color as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}

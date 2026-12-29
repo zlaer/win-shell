@@ -1,0 +1,22 @@
+/* Default — полупрозрачное стекло под Windows 11 Acrylic backdrop. */
+:root {
+  --bg: rgba(22, 24, 30, 0.62);
+  --bg-elevated: rgba(255, 255, 255, 0.07);
+  --bg-hover: rgba(255, 255, 255, 0.09);
+  --bg-selected: rgba(125, 211, 252, 0.22);
+  --border: rgba(255, 255, 255, 0.16);
+  --border-accent: rgba(125, 211, 252, 0.60);
+  --text: #f3f6fc;
+  --text-selected: #f3f6fc;
+  --text-muted: rgba(226, 232, 240, 0.68);
+  --accent: #7dd3fc;
+  --accent-soft: rgba(125, 211, 252, 0.18);
+  --danger: #fb7185;
+  --success: #4ade80;
+  --radius-window: 16px;
+  --radius-item: 10px;
+  --radius-input: 11px;
+  --shadow: 0 20px 56px rgba(0, 0, 0, 0.42);
+  --font: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}

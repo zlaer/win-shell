@@ -1,0 +1,22 @@
+/* Default green — тёмный графит с изумрудным акцентом. */
+:root {
+  --bg: #1e1e1e;
+  --bg-elevated: #252525;
+  --bg-hover: #2d2d2d;
+  --bg-selected: #12bd8a;
+  --border: #333333;
+  --border-accent: #12bd8a;
+  --text: #ececec;
+  --text-selected: #0b1c16;
+  --text-muted: #9a9a9a;
+  --accent: #14c890;
+  --accent-soft: rgba(18, 189, 138, 0.14);
+  --danger: #e55353;
+  --success: #14c890;
+  --radius-window: 8px;
+  --radius-item: 5px;
+  --radius-input: 5px;
+  --shadow: 0 18px 42px rgba(0, 0, 0, 0.6);
+  --font: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}

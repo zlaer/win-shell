@@ -1,0 +1,22 @@
+/* Default dark */
+:root {
+  --bg: rgba(18, 20, 28, 0.94);
+  --bg-elevated: rgba(29, 33, 46, 0.92);
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-selected: rgba(122, 162, 247, 0.20);
+  --border: rgba(255, 255, 255, 0.10);
+  --border-accent: rgba(122, 162, 247, 0.55);
+  --text: #e6eaf5;
+  --text-selected: #e6eaf5;
+  --text-muted: #8b93ab;
+  --accent: #7aa2f7;
+  --accent-soft: rgba(122, 162, 247, 0.16);
+  --danger: #f7768e;
+  --success: #9ece6a;
+  --radius-window: 14px;
+  --radius-item: 9px;
+  --radius-input: 10px;
+  --shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  --font: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
