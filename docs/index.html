@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0e10">
+  <title>win-shell — лаунчер для Windows 11</title>
+  <meta name="description" content="Поиск приложений, запуск команд и калькулятор по Alt + Пробел. Посмотрите восемь тем и скачайте бесплатный лаунчер win-shell для Windows 11 x64.">
+  <link rel="canonical" href="https://zlaer.github.io/win-shell/">
+  <meta property="og:title" content="win-shell — лаунчер для Windows 11">
+  <meta property="og:description" content="Приложения, команды и вычисления в одной строке поиска. Бесплатно и с открытым кодом.">
+  <meta property="og:image" content="https://zlaer.github.io/win-shell/images/frost-panel-dark.png">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/manrope-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="github" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M12 .7a11.6 11.6 0 0 0-3.66 22.61c.58.1.8-.25.8-.56v-2.17c-3.24.7-3.92-1.37-3.92-1.37-.52-1.35-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.16.08 1.78 1.19 1.78 1.19 1.04 1.77 2.71 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.3-5.3-1.29-5.3-5.74 0-1.27.46-2.31 1.2-3.12-.12-.3-.52-1.48.12-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.83 0c2.22-1.5 3.19-1.19 3.19-1.19.64 1.6.24 2.78.12 3.08.75.81 1.2 1.85 1.2 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.2c0 .32.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+    <symbol id="windows" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M1 1h10v10H1zm12 0h10v10H13zM1 13h10v10H1zm12 0h10v10H13z"/></symbol>
+    <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9-1h7"/></symbol>
+    <symbol id="palette" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20c1.8 0 2.7-1.6 1.7-3.1-1.3-2-.5-3.9 1.7-3.9H17c3 0 5-2 5-5C22 5.8 17.4 2 12 2Z"/><path stroke-width="3" d="M6.5 12h.01M9 7.5h.01m5-.5h.01m3.49 3h.01"/></symbol>
+    <symbol id="enter" viewBox="0 0 24 24"><path d="M20 5v8H4m5-5-5 5 5 5"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="#top"><img src="icon.svg" width="32" height="32" alt="">win-shell</a>
+      <nav aria-label="Разделы сайта">
+        <a href="#features">Возможности</a>
+        <a href="#themes">Темы</a>
+        <a href="#install">Установка</a>
+      </nav>
+      <a class="repo" href="https://github.com/zlaer/win-shell"><svg><use href="#github"/></svg>GitHub<svg class="out"><use href="#out"/></svg></a>
+    </div>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="headline">
+      <canvas aria-hidden="true" id="ribbons"></canvas>
+      <div class="wrap hero-grid">
+        <div class="pitch">
+          <a class="release" href="https://github.com/zlaer/win-shell/releases/latest">
+            <span class="dot"></span><span data-version>v0.1.0</span><span class="rule"></span>Что нового<svg class="out"><use href="#out"/></svg>
+          </a>
+          <h1 id="headline">Лаунчер для<br><span>Windows 11</span></h1>
+          <p>Запускайте приложения, выполняйте команды и&nbsp;считайте в одной строке поиска. Всё под рукой по&nbsp;нажатию <kbd>Alt</kbd>&nbsp;+&nbsp;<kbd>Пробел</kbd></p>
+          <div class="actions">
+            <a class="primary" data-download href="https://github.com/zlaer/win-shell/releases/download/v0.1.0/win-shell_0.1.0_x64-setup.exe"><svg><use href="#windows"/></svg>Скачать для Windows</a>
+            <a class="more" href="#install">Как установить <svg viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></a>
+          </div>
+          <div class="meta">Windows 11 x64 <b>·</b> <span data-size>2,44 МБ</span> <b>·</b> Бесплатно</div>
+        </div>
+        <div class="demo" aria-label="Интерактивный пример лаунчера" role="region">
+          <div class="search">
+            <svg><use href="#search"/></svg>
+            <input id="query" type="search" autocomplete="off" spellcheck="false" maxlength="60" aria-label="Поиск по демонстрационным приложениям" placeholder="Поиск программ…">
+            <button type="button" class="reset" title="Очистить поиск" hidden>Очистить</button>
+            <span class="demo-mark">Демо</span>
+          </div>
+          <div class="demo-body">
+            <div class="pins">
+              <h3>Закреплённые</h3>
+              <div id="pinned"></div>
+            </div>
+            <h3 id="results-label">Все программы</h3>
+            <div id="results" aria-labelledby="results-label"></div>
+            <noscript><img src="images/frost-panel-dark.png" alt="Сетка приложений Frost dark"></noscript>
+          </div>
+          <div class="demo-foot">
+            <span id="feedback" aria-live="polite">Попробуйте поиск</span>
+            <span class="controls"><kbd>↑</kbd><kbd>↓</kbd> Выбор <kbd><svg><use href="#enter"/></svg></kbd> Ввод</span>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="features" id="features" aria-label="Возможности">
+      <div class="wrap trio">
+        <article>
+          <svg><use href="#search"/></svg>
+          <h2>Быстрый поиск</h2>
+          <p>Достаточно нескольких букв. Часто открываемые приложения поднимаются выше в списке.</p>
+        </article>
+        <article>
+          <svg><use href="#terminal"/></svg>
+          <h2>Команды и расчёты</h2>
+          <p>Введите <code>&gt;</code> для системных команд, <code>:</code> для запуска по пути или <code>=</code> для вычислений.</p>
+        </article>
+        <article>
+          <svg><use href="#palette"/></svg>
+          <h2>Восемь тем</h2>
+          <p>Выберите список или сетку, настройте тень и анимации. Для своих цветов можно изменить CSS.</p>
+        </article>
+      </div>
+    </section>
+    <section class="wrap themes" id="themes" aria-labelledby="looks">
+      <div>
+        <h2 id="looks">Темы оформления</h2>
+        <p>Переключайте темы, чтобы посмотреть, как будет выглядеть лаунчер.</p>
+        <div id="choices" role="group" aria-label="Выбрать тему для просмотра">
+          <button aria-pressed="true" data-theme="frost-panel-dark">Frost dark</button>
+          <button aria-pressed="false" data-theme="frost-panel">Frost</button>
+          <button aria-pressed="false" data-theme="start-graphite">Start11</button>
+          <button aria-pressed="false" data-theme="aurora-launchpad">Launchpad</button>
+          <button aria-pressed="false" data-theme="default">Default</button>
+          <button aria-pressed="false" data-theme="dark">Default dark</button>
+          <button aria-pressed="false" data-theme="green">Default green</button>
+          <button aria-pressed="false" data-theme="purple">Default purple</button>
+        </div>
+      </div>
+      <figure><img id="preview" width="590" height="368" loading="lazy" src="images/frost-panel-dark.png" alt="Тема Frost dark"></figure>
+    </section>
+    <section id="install" class="install" aria-labelledby="getting-started">
+      <div class="wrap steps">
+        <div>
+          <h2 id="getting-started">Как установить</h2>
+          <a class="primary" data-download href="https://github.com/zlaer/win-shell/releases/download/v0.1.0/win-shell_0.1.0_x64-setup.exe"><svg><use href="#download"/></svg>Скачать win-shell</a>
+        </div>
+        <ol>
+          <li>Скачайте установщик для Windows 11 x64 и запустите файл <code>.exe</code>.</li>
+          <li>Откройте win-shell и нажмите <kbd>Alt</kbd>&nbsp;+&nbsp;<kbd>Пробел</kbd>, чтобы вызвать лаунчер.</li>
+          <li>Нажмите на зелёный значок в трее, чтобы выбрать тему и настроить обновления.</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src="icon.svg" width="26" height="26" alt="">win-shell</a>
+    <a href="https://github.com/zlaer/win-shell/blob/main/LICENSE">MIT</a>
+    <a href="https://github.com/zlaer/win-shell/issues">Обратная связь</a>
+    <a class="repo" href="https://github.com/zlaer/win-shell"><svg><use href="#github"/></svg>GitHub</a>
+  </footer>
+</body>
+</html>

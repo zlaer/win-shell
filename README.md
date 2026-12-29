@@ -3,6 +3,7 @@
 <p align="center">Лаунчер для Windows 11 x64 с поиском по приложениям, закреплёнными программами и восемью темами.</p>
 
 <p align="center">
+  <a href="https://zlaer.github.io/win-shell/"><strong>Сайт</strong></a> ·
   <a href="https://github.com/zlaer/win-shell/releases/latest"><strong>Скачать установщик</strong></a> ·
   <a href="#темы">Скриншоты</a> ·
   <a href="CHANGELOG.md">Что нового</a> ·
