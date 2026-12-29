@@ -306,6 +306,7 @@ fn main() {
             commands::toggle_pin,
             commands::open_app_location,
             commands::hide_launcher_window,
+            windowing::launcher_input_ready,
             commands::finish_launcher_hide,
             commands::get_active_theme_css,
             commands::get_profile_name,

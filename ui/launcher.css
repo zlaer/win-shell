@@ -249,8 +249,7 @@ body[data-backdrop="mica"] .footer {
   opacity: 0.78;
 }
 
-.result-row.selected .badge,
-.result-row.selected .badge-pin {
+.result-row.selected .badge {
   color: var(--text-selected, var(--text));
   border-color: rgba(0, 0, 0, 0.25);
   background: rgba(0, 0, 0, 0.14);
@@ -321,10 +320,10 @@ body[data-backdrop="mica"] .footer {
 }
 
 .badge-pin {
+  display: inline-flex;
   color: var(--accent);
-  border-color: var(--border-accent);
-  background: var(--accent-soft);
 }
+.result-row.selected .badge-pin { color: var(--text-selected, var(--text)); }
 
 .calc-card,
 .run-card {
@@ -431,7 +430,8 @@ body[data-backdrop="mica"] .footer {
 .context-menu {
   position: fixed;
   z-index: 1000;
-  min-width: 210px;
+  width: max-content;
+  max-width: calc(100vw - 12px);
   background:
     linear-gradient(var(--bg-elevated), var(--bg-elevated)),
     linear-gradient(var(--bg), var(--bg)),
@@ -443,6 +443,7 @@ body[data-backdrop="mica"] .footer {
 }
 
 .context-menu button {
+  display: block;
   width: 100%;
   text-align: left;
   background: transparent;
@@ -450,7 +451,7 @@ body[data-backdrop="mica"] .footer {
   color: var(--text);
   font-family: var(--font);
   font-size: 12.5px;
-  padding: 7px 10px;
+  padding: 6px 9px;
   border-radius: 6px;
   cursor: pointer;
 }

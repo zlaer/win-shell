@@ -10,7 +10,7 @@ use win_shell_core::hotkey::HotkeyService;
 use win_shell_core::hotkey::LauncherTrigger;
 use win_shell_core::module::{EventBus, ModuleRegistry, ShellEvent};
 use win_shell_core::AppPaths;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
     DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE,
@@ -25,18 +25,18 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SetActiveWindow, SetFocus, VK_LBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, SetActiveWindow, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumChildWindows, FindWindowW, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-    GetWindowLongW, IsWindowVisible, SendMessageW, SetWindowLongW, GWL_EXSTYLE, GWL_STYLE,
+    BringWindowToTop, FindWindowW, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    GetWindowLongW, IsWindowVisible, SetWindowLongW, GWL_EXSTYLE, GWL_STYLE,
     STYLESTRUCT, WM_NCDESTROY, WM_STYLECHANGING, WS_CAPTION, WS_EX_WINDOWEDGE,
     SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, WM_SETFOCUS,
+    SWP_NOSIZE, SWP_NOZORDER,
 };
 
 pub struct SharedState {
@@ -65,18 +65,16 @@ struct TransitionState {
     stable_samples: u8,
     settling: bool,
     pending_blur: bool,
-    return_to_settings: bool,
+    return_to: Option<ReturnWindow>,
     last_hide: &'static str,
 }
 
 impl LauncherTransition {
-    fn show(&self, settings_active: bool) -> u32 {
+    fn show(&self, previous: Option<ReturnWindow>) -> u32 {
         let mut state = self.0.lock();
         // Повторное нажатие в середине закрытия продолжает тот же сеанс.
-        if !state.opened && !state.closing {
-            state.return_to_settings = settings_active;
-        } else {
-            state.return_to_settings |= settings_active;
+        if !state.opened && (!state.closing || state.last_hide == "blur") {
+            state.return_to = previous;
         }
         state.token = state.token.wrapping_add(1);
         state.opened = true;
@@ -165,27 +163,30 @@ impl LauncherTransition {
         Some(state.token)
     }
 
-    fn finish(&self, token: u32) -> Option<bool> {
+    fn finish(&self, token: u32) -> Option<ClosedSession> {
         let mut state = self.0.lock();
         if !state.closing || state.token != token {
             return None;
         }
         state.closing = false;
-        Some(std::mem::take(&mut state.return_to_settings) && state.last_hide != "blur")
+        let previous = state.return_to.take();
+        Some(ClosedSession {
+            return_to: if state.last_hide == "blur" { None } else { previous },
+        })
     }
 }
 
 #[test]
 fn start_waits_for_stable_focus_instead_of_closing_on_failed_activation() {
     let transition = LauncherTransition::default();
-    let id = transition.show(false);
+    let id = transition.show(None);
     for focused in [false, true, false, false, true] {
         assert!(!transition.observe_focus(id, focused));
         assert!(transition.queue_blur().is_none());
     }
     assert!(transition.observe_focus(id, true));
     assert_eq!(transition.queue_blur(), Some(id));
-    let next = transition.show(false);
+    let next = transition.show(None);
     assert!(!transition.observe_focus(id, true));
     assert!(!transition.observe_focus(next, true));
     assert!(transition.queue_blur().is_none());
@@ -194,13 +195,13 @@ fn start_waits_for_stable_focus_instead_of_closing_on_failed_activation() {
 #[test]
 fn blur_is_coalesced_and_scoped_to_one_opening() {
     let transition = LauncherTransition::default();
-    let first = transition.show(false);
+    let first = transition.show(None);
     assert!(transition.queue_blur().is_none());
     assert!(transition.settle(first));
     assert_eq!(transition.queue_blur(), Some(first));
     assert!(transition.queue_blur().is_none());
     transition.begin_hide("toggle").unwrap();
-    let second = transition.show(false);
+    let second = transition.show(None);
     assert!(!transition.settle(first));
     assert!(transition.settle(second));
     assert_eq!(transition.queue_blur(), Some(second));
@@ -211,23 +212,38 @@ fn blur_is_coalesced_and_scoped_to_one_opening() {
 #[test]
 fn reopening_cancels_pending_hide_and_ignores_stale_completions() {
     let transition = LauncherTransition::default();
-    let opening = transition.show(true);
+    let original = ReturnWindow { handle: 10, pid: 100 };
+    let other = ReturnWindow { handle: 20, pid: 200 };
+    let opening = transition.show(Some(original));
     let first = transition.begin_hide("toggle").unwrap();
     assert!(transition.begin_hide("blur").is_none());
-    assert_ne!(transition.show(false), opening);
+    assert_ne!(transition.show(Some(other)), opening);
     assert!(!transition.is_closing());
     let second = transition.begin_hide("toggle").unwrap();
     assert_eq!(transition.finish(first), None);
     assert!(transition.is_closing());
-    assert_eq!(transition.finish(second), Some(true));
+    assert_eq!(transition.finish(second).unwrap().return_to, Some(original));
     assert_eq!(transition.finish(second), None);
     assert!(transition.begin_hide("blur").is_none());
-    transition.show(false);
+    transition.show(Some(other));
     let third = transition.begin_hide("toggle").unwrap();
-    assert_eq!(transition.finish(third), Some(false));
-    transition.show(true);
+    assert_eq!(transition.finish(third).unwrap().return_to, Some(other));
+    transition.show(Some(original));
     let blur = transition.begin_hide("blur").unwrap();
-    assert_eq!(transition.finish(blur), Some(false));
+    assert_eq!(transition.finish(blur).unwrap().return_to, None);
+}
+
+#[test]
+fn reopening_after_switching_apps_keeps_the_new_window() {
+    let transition = LauncherTransition::default();
+    let original = ReturnWindow { handle: 10, pid: 100 };
+    let other = ReturnWindow { handle: 20, pid: 200 };
+    transition.show(Some(original));
+    let blur = transition.begin_hide("blur").unwrap();
+    transition.show(Some(other));
+    assert_eq!(transition.finish(blur), None);
+    let hide = transition.begin_hide("toggle").unwrap();
+    assert_eq!(transition.finish(hide).unwrap().return_to, Some(other));
 }
 
 pub fn settings_has_focus(app: &AppHandle) -> bool {
@@ -241,62 +257,96 @@ pub fn settings_has_focus(app: &AppHandle) -> bool {
         })
 }
 
-// После SW_HIDE Windows может уже активировать постороннее окно. Передаём
-// фокус заранее, только если пользователь не перешёл в другую программу.
-fn restore_settings(app: &AppHandle, launcher: usize) {
-    let Some(raw) = app.get_webview_window("settings").and_then(|win| win.hwnd().ok()) else {
-        return;
-    };
-    unsafe {
-        let hwnd = HWND(raw.0);
-        let fg = GetForegroundWindow().0 as usize;
-        if (fg == 0
-            || win_shell_core::hotkey::is_same_root_window(fg, launcher)
-            || win_shell_core::hotkey::is_shell_start_window(fg))
-            && IsWindowVisible(hwnd).as_bool()
-            && !IsIconic(hwnd).as_bool()
+#[derive(Debug, PartialEq, Eq)]
+struct ClosedSession {
+    return_to: Option<ReturnWindow>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReturnWindow {
+    handle: usize,
+    pid: u32,
+}
+
+fn is_taskbar(hwnd: HWND) -> bool {
+    let mut class = [0; 64];
+    let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+    matches!(
+        String::from_utf16_lossy(&class[..len]).as_str(),
+        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
+impl ReturnWindow {
+    fn capture(handle: usize, launcher: usize) -> Option<Self> {
+        if handle == 0
+            || win_shell_core::hotkey::is_same_root_window(handle, launcher)
+            || win_shell_core::hotkey::is_shell_start_window(handle)
         {
-            let _ = SetForegroundWindow(hwnd);
-            let _ = BringWindowToTop(hwnd);
+            return None;
+        }
+        let hwnd = HWND(handle as *mut _);
+        if is_taskbar(hwnd) {
+            return None;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        (pid != 0).then_some(Self { handle, pid })
+    }
+
+    // Активируем прежнее окно ДО SW_HIDE. После скрытия Windows уже может
+    // выбрать другое окно. Не меняем порядок вручную и не отменяем Alt+Tab.
+    fn restore(self, launcher: usize) {
+        let hwnd = HWND(self.handle as *mut _);
+        unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != self.pid || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return;
+            }
+            let fg = GetForegroundWindow();
+            let handle = fg.0 as usize;
+            if handle == 0
+                || win_shell_core::hotkey::is_same_root_window(handle, launcher)
+                || win_shell_core::hotkey::is_shell_start_window(handle)
+                || is_taskbar(fg)
+            {
+                let _ = SetForegroundWindow(hwnd);
+            }
         }
     }
 }
 
-unsafe extern "system" fn find_wry_child_proc(child: HWND, lparam: LPARAM) -> BOOL {
-    let mut cls = [0u16; 64];
-    let len = GetClassNameW(child, &mut cls) as usize;
-    if len > 0 {
-        let name = String::from_utf16_lossy(&cls[..len]);
-        if name == "WRY_WEBVIEW" {
-            let out = lparam.0 as *mut usize;
-            *out = child.0 as usize;
-            return BOOL(0);
+// WebviewWindow::set_focus активирует HWND, а Webview::set_focus передаёт
+// клавиатуру контроллеру WebView2 через MoveFocus независимо от класса окна.
+fn focus_search(win: &WebviewWindow) {
+    if let Err(err) = win.as_ref().set_focus() {
+        log::warn!("Не удалось передать фокус WebView2: {err}");
+    }
+    let _ = win.emit("launcher-focus", ());
+}
+
+fn activate_launcher(app: &AppHandle, hwnd: HWND) -> bool {
+    if !launcher_has_focus() && !unsafe { force_foreground(hwnd) } {
+        return false;
+    }
+    if let Some(win) = app.get_webview_window("launcher") {
+        focus_search(&win);
+    }
+    true
+}
+
+#[tauri::command]
+pub fn launcher_input_ready(app: AppHandle, token: Option<u32>) {
+    let state = app.state::<Arc<SharedState>>();
+    let active = {
+        let s = state.transition.0.lock();
+        s.opened && token.is_none_or(|id| id == s.token)
+    };
+    if active && launcher_has_focus() {
+        if let Some(win) = app.get_webview_window("launcher") {
+            focus_search(&win);
         }
-    }
-    BOOL(1)
-}
-
-unsafe fn find_wry_webview_hwnd(root: HWND) -> Option<HWND> {
-    let mut found: usize = 0;
-    let _ = EnumChildWindows(
-        root,
-        Some(find_wry_child_proc),
-        LPARAM(&mut found as *mut usize as isize),
-    );
-    (found != 0).then_some(HWND(found as *mut _))
-}
-
-/// Активирует фокус внутри ICoreWebView2Controller через официальный обработчик WM_SETFOCUS в wry
-/// (`controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)`).
-/// НЕ вызывать SetFocus напрямую на Chrome_RenderWidgetHostHWND — это ломает фокус документа в WebView2!
-pub unsafe fn focus_webview_controller(root: HWND) {
-    if root.0.is_null() {
-        return;
-    }
-    let _ = SetFocus(root);
-    if let Some(wry_hwnd) = find_wry_webview_hwnd(root) {
-        let _ = SetFocus(wry_hwnd);
-        let _ = SendMessageW(wry_hwnd, WM_SETFOCUS, WPARAM(0), LPARAM(0));
     }
 }
 
@@ -363,14 +413,8 @@ fn show_launcher(app: &AppHandle, state: &SharedState, from_start: bool) {
     if our_hwnd != 0 {
         win_shell_core::hotkey::set_launcher_hwnd(our_hwnd);
     }
-    let mut prev_fg = 0usize;
-    unsafe {
-        let fg = GetForegroundWindow().0 as usize;
-        if fg != 0 && fg != our_hwnd {
-            prev_fg = fg;
-            win_shell_core::hotkey::set_safe_prev_fg(fg);
-        }
-    }
+    let prev_fg = unsafe { GetForegroundWindow().0 as usize };
+    let previous = ReturnWindow::capture(prev_fg, our_hwnd);
 
     let config = state.config.read();
     let theme = crate::commands::launcher_theme(&state.paths.themes_dir, &config);
@@ -378,38 +422,28 @@ fn show_launcher(app: &AppHandle, state: &SharedState, from_start: bool) {
     let frost = is_frost(theme);
     let cfg = config.window.clone();
     drop(config);
-    let opening = state.transition.show(settings_has_focus(app));
+    let opening = state.transition.show(previous);
     apply_launcher_geometry(&win, &cfg, fullscreen);
     let radius = if frost { crate::shadow::FROST_RADIUS } else { 8 };
 
     // Ставим отметку ДО win.show(), чтобы транзиторный Focused(false) во время показа не закрыл окно мгновенно.
     win_shell_core::hotkey::mark_launcher_shown();
-    let _ = win.show();
-    if let Ok(hwnd) = win.hwnd() {
-        state.shadow.show(HWND(hwnd.0), if fullscreen { 0 } else { cfg.shadow_strength }, radius);
-    }
-
-    // Сначала делаем внешнее окно foreground, и затем вызываем MoveFocus внутри ICoreWebView2Controller.
-    if let Ok(hwnd_val) = win.hwnd() {
-        let hwnd = HWND(hwnd_val.0);
-        unsafe {
-            if from_start {
-                activate_from_start(hwnd);
-            } else {
-                let _ = force_foreground(hwnd);
-                focus_webview_controller(hwnd);
-            }
-        }
-    }
-
+    // Снимем inert до передачи клавиатуры. Отрисовка тени может занять
+    // несколько кадров при первом открытии на мониторе с высоким DPI.
     let _ = win.emit(
         "launcher-opened",
-        (cfg.enter_animation, cfg.enter_animation_ms.clamp(80, 400)),
+        (cfg.enter_animation, cfg.enter_animation_ms.clamp(80, 400), opening),
     );
+    let _ = win.show();
+    if our_hwnd != 0 {
+        let hwnd = HWND(our_hwnd as *mut _);
+        activate_launcher(app, hwnd);
+        state.shadow.show(hwnd, if fullscreen { 0 } else { cfg.shadow_strength }, radius);
+    }
     state.events.emit(ShellEvent::LauncherShow);
 
     if from_start {
-        wait_for_start_focus(app, opening, our_hwnd);
+        wait_for_start_focus(app, opening, our_hwnd, prev_fg);
         return;
     }
 
@@ -438,11 +472,7 @@ fn show_launcher(app: &AppHandle, state: &SharedState, from_start: bool) {
                         || fg == prev_fg
                         || win_shell_core::hotkey::is_shell_start_window(fg))
                 {
-                    unsafe {
-                        if force_foreground(hwnd) {
-                            focus_webview_controller(hwnd);
-                        }
-                    }
+                    activate_launcher(&h, hwnd);
                 }
                 if final_check && state.transition.settle(opening) {
                     check_launcher_focus(&h);
@@ -452,17 +482,9 @@ fn show_launcher(app: &AppHandle, state: &SharedState, from_start: bool) {
     });
 }
 
-// Запрос на переключение поступил от пользователя через Пуск. Сначала
-// активируем само окно, и только после этого передаём ввод в WebView2.
-unsafe fn activate_from_start(hwnd: HWND) {
-    if force_foreground(hwnd) {
-        focus_webview_controller(hwnd);
-    }
-}
-
 // При Win Windows может ещё держать фокус на панели задач, даже когда
 // win.show() уже вернул успех. Таймер не является подтверждением активации.
-fn wait_for_start_focus(app: &AppHandle, opening: u32, hwnd: usize) {
+fn wait_for_start_focus(app: &AppHandle, opening: u32, hwnd: usize, prev_fg: usize) {
     let handle = app.clone();
     let shared = app.state::<Arc<SharedState>>().inner().clone();
     std::thread::spawn(move || {
@@ -487,15 +509,14 @@ fn wait_for_start_focus(app: &AppHandle, opening: u32, hwnd: usize) {
                     if h.state::<Arc<SharedState>>().transition.current(opening)
                         && launcher_has_focus()
                     {
-                        unsafe { focus_webview_controller(HWND(hwnd as *mut _)) };
                         if let Some(win) = h.get_webview_window("launcher") {
-                            let _ = win.emit("launcher-focus", ());
+                            focus_search(&win);
                         }
                     }
                 });
             }
             was_focused = focused;
-            if clicked && !focused {
+            if (clicked || elapsed >= Duration::from_secs(1)) && !focused {
                 let h = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
                     let state = h.state::<Arc<SharedState>>();
@@ -520,7 +541,15 @@ fn wait_for_start_focus(app: &AppHandle, opening: u32, hwnd: usize) {
                     {
                         return;
                     }
-                    unsafe { activate_from_start(HWND(hwnd as *mut _)) };
+                    let fg = unsafe { GetForegroundWindow() };
+                    let current = fg.0 as usize;
+                    if current == 0 || current == prev_fg || is_taskbar(fg)
+                        || win_shell_core::hotkey::is_shell_start_window(current)
+                    {
+                        activate_launcher(&h, HWND(hwnd as *mut _));
+                    } else if state.transition.settle(opening) {
+                        check_launcher_focus(&h);
+                    }
                 });
             }
         }
@@ -563,7 +592,7 @@ pub fn check_launcher_focus(app: &AppHandle) {
                 && win_shell_core::hotkey::is_shell_start_window(fg)
             {
                 let hwnd = HWND(win_shell_core::hotkey::get_launcher_hwnd() as *mut _);
-                if unsafe { force_foreground(hwnd) } {
+                if activate_launcher(&h, hwnd) {
                     return;
                 }
             }
@@ -613,47 +642,22 @@ fn request_hide(app: &AppHandle, reason: &'static str) {
 
 pub fn finish_launcher_hide(app: &AppHandle, token: u32) {
     let state = app.state::<Arc<SharedState>>();
-    let Some(return_to_settings) = state.transition.finish(token) else {
+    let Some(session) = state.transition.finish(token) else {
         return;
     };
     state.shadow.hide();
-    let mut our_hwnd = 0usize;
-    let mut was_visible = false;
-    if let Some(win) = app.get_webview_window("launcher") {
-        our_hwnd = win.hwnd().map(|h| h.0 as usize).unwrap_or(0);
-        was_visible = win.is_visible().unwrap_or(false);
-        if was_visible {
-            if return_to_settings {
-                restore_settings(app, our_hwnd);
-            }
-            let _ = win.hide();
-        }
-    }
-    if !was_visible {
+    let Some(win) = app.get_webview_window("launcher") else {
+        return;
+    };
+    if !win.is_visible().unwrap_or(false) {
         return;
     }
-
-    // Если после скрытия фокус ушёл на SearchHost/StartMenuExperienceHost или пустоту —
-    // возвращаем его в последнее обычное окно.
-    let prev = win_shell_core::hotkey::get_safe_prev_fg();
-    if prev != 0 {
-        unsafe {
-            let now_fg = GetForegroundWindow().0 as usize;
-            if (now_fg == 0
-                || now_fg == our_hwnd
-                || win_shell_core::hotkey::is_shell_start_window(now_fg))
-                && IsWindow(HWND(prev as *mut _)).as_bool()
-                && IsWindowVisible(HWND(prev as *mut _)).as_bool()
-                && !IsIconic(HWND(prev as *mut _)).as_bool()
-            {
-                let _ = SetForegroundWindow(HWND(prev as *mut _));
-            }
-        }
+    if let (Some(previous), Ok(hwnd)) = (session.return_to, win.hwnd()) {
+        previous.restore(hwnd.0 as usize);
     }
-
-    if let Some(state) = app.try_state::<Arc<SharedState>>() {
-        state.events.emit(ShellEvent::LauncherHide);
-    }
+    let _ = win.hide();
+    let _ = win.emit("launcher-hidden", token);
+    state.events.emit(ShellEvent::LauncherHide);
 }
 
 pub fn toggle_launcher(app: &AppHandle, state: &SharedState) {

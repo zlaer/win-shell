@@ -64,6 +64,9 @@ impl Default for PinnedLayout {
 #[serde(default)]
 pub struct GeneralConfig {
     pub autostart: bool,
+    pub autosave: bool,
+    pub settings_animations: bool,
+    pub show_pin_icon: bool,
     pub check_updates: bool,
     pub auto_update: bool,
     pub hide_in_fullscreen: bool,
@@ -80,6 +83,9 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             autostart: false,
+            autosave: false,
+            settings_animations: true,
+            show_pin_icon: true,
             check_updates: true,
             auto_update: false,
             hide_in_fullscreen: true,
@@ -457,6 +463,19 @@ pub fn is_autostart_enabled() -> bool {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn interface_options_are_backward_compatible() {
+        let mut cfg: Config = toml::from_str("[general]\nautostart = true").unwrap();
+        assert!(!cfg.general.autosave);
+        assert!(cfg.general.show_pin_icon && cfg.general.settings_animations);
+        cfg.general.autosave = true;
+        cfg.general.settings_animations = false;
+        cfg.general.show_pin_icon = false;
+        let loaded: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert!(loaded.general.autosave);
+        assert!(!loaded.general.show_pin_icon && !loaded.general.settings_animations);
+    }
 
     #[test]
     fn update_settings_are_backward_compatible() {

@@ -58,6 +58,9 @@
           <div id="module-nav"></div>
         </nav>
 
+        <div class="save-status" role="status" aria-atomic="true">
+          <span id="save-status"></span>
+        </div>
         <div class="sidebar-meta">
           <button type="button" class="meta-ver" id="app-version" title="Открыть настройки обновлений"></button>
           <button type="button" id="show-changelog" aria-haspopup="dialog">Что нового</button>
@@ -88,6 +91,14 @@
                 <span class="check-text">
                   <span class="check-label">Запускать вместе с Windows</span>
                 </span>
+              </label>
+            </div>
+            <div class="group-card">
+              <div class="group-title">Интерфейс</div>
+              <label class="check-row" data-search="анимации переходы настройки движение">
+                <input type="checkbox" id="opt-settings-animations" />
+                <span class="check-box"></span>
+                <span class="check-label">Анимации в настройках</span>
               </label>
             </div>
             <div class="group-card" id="updates">
@@ -306,6 +317,11 @@
                 </span>
               </label>
 
+              <label class="check-row" data-search="pin значок булавки закреплённые приложения">
+                <input type="checkbox" id="opt-pin-icon" />
+                <span class="check-box"></span>
+                <span class="check-label">Значок булавки у закреплённых приложений</span>
+              </label>
               <label class="check-row" data-search="uwp метка microsoft store">
                 <input type="checkbox" id="opt-uwp-badge" />
                 <span class="check-box"></span>
@@ -380,8 +396,9 @@
         </div>
 
         <footer class="save-bar">
-          <span id="save-status" role="status" class="save-status"></span>
-          <button id="btn-save" disabled type="button" class="btn-primary">Сохранить настройки</button>
+          <label class="autosave"><input type="checkbox" role="switch" class="module-toggle" id="opt-autosave" disabled />Автосохранение</label>
+          <button id="btn-discard" disabled type="button" class="btn-secondary" title="Вернуть последние сохранённые настройки">Сбросить изменения</button>
+          <button id="btn-save" disabled type="button" class="btn-primary">Сохранить</button>
         </footer>
       </main>
     </div>

@@ -1,9 +1,16 @@
 (() => {
   const { invoke } = window.__TAURI__.core;
+  document.addEventListener("contextmenu", event => event.preventDefault());
 
   const nav = document.getElementById("sidebar-nav");
   const main = document.querySelector(".main-scroll");
   const saveButton = document.getElementById("btn-save");
+  const discardButton = document.getElementById("btn-discard");
+  const autosave = document.getElementById("opt-autosave");
+  const animations = document.getElementById("opt-settings-animations");
+  let autosaveTimer;
+  let revision = 0;
+  let saving = false;
   const moduleViews = new Map();
   const themes = new Map();
   const globalPreview = document.getElementById("global-preview");
@@ -63,12 +70,12 @@
         updateStatus.textContent = "Доступна версия " + release.version;
         if (!startup || !autoUpdate.checked || dirty) return;
       }
-      if (dirty || saveButton.disabled) {
+      if (dirty || saving || !currentConfig) {
         updateStatus.textContent = "Сначала сохраните настройки";
         return;
       }
       main.inert = true;
-      saveButton.disabled = true;
+      syncSaveControls();
       updateStatus.textContent = "Загрузка и проверка подписи…";
       await invoke("install_update", { version: release.version });
     } catch (error) {
@@ -81,7 +88,7 @@
     } finally {
       if (main.inert) {
         main.inert = false;
-        saveButton.disabled = false;
+        syncSaveControls();
       }
       updateAction.disabled = false;
     }
@@ -93,6 +100,7 @@
     autostart: document.getElementById("opt-autostart"),
     hideUninstallers: document.getElementById("opt-hide-uninstallers"),
     uwpBadge: document.getElementById("opt-uwp-badge"),
+    pinIcon: document.getElementById("opt-pin-icon"),
     powerButtons: document.getElementById("opt-power-buttons"),
     displayMode: document.getElementById("opt-display-mode"),
     pinnedLayout: document.getElementById("opt-pinned-layout"),
@@ -214,7 +222,7 @@
       }
       updatePreview();
     } catch (err) {
-      saveStatus.textContent = "Не удалось обновить темы: " + err;
+      showSaveStatus("Не удалось обновить темы: " + err, "error");
     }
   }
 
@@ -340,7 +348,9 @@
         syncSlider("width");
         syncSlider("height");
         markDirty();
-        saveStatus.textContent = `Размер ${el.width.value} × ${el.height.value} применится после сохранения`;
+        if (!autosave.checked) {
+          showSaveStatus(`Размер ${el.width.value} × ${el.height.value} применится после сохранения`);
+        }
       });
       sizePreset.append(element("span", "field-label", "Рекомендуемый размер"), button);
       gridOptions = element("div", "field-row");
@@ -483,15 +493,42 @@
     ]);
 
     currentConfig = cfg;
-
-    el.autostart.checked = !!cfg.general.autostart;
     version.textContent = "v" + paths.version;
     historyText = paths.changelog;
+    loadThemes(available);
+    addPreview(globalPreview);
+    modules.forEach(addModule);
+    document.getElementById("planned").hidden = !modules.some((m) => !m.implemented);
+    restoreForm(cfg);
+    activateTab("modules");
+    syncSaveControls();
+
+    el.pathsInfo.innerHTML = "";
+    addPathRow("Проиндексировано:", `${paths.appCount} программ`);
+    addPathRow("Конфиг:", paths.configDir);
+    addPathRow("Темы:", paths.themesDir);
+    addPathRow("Кэш иконок:", paths.iconsDir);
+
+    updateStatus.textContent = "Установлена версия " + paths.version;
+    if (checkUpdates.checked) runUpdate(true);
+  }
+
+  function syncAnimations() {
+    document.body.classList.toggle("animated", animations.checked);
+  }
+  animations.addEventListener("input", syncAnimations);
+
+  function restoreForm(cfg) {
+    el.autostart.checked = !!cfg.general.autostart;
+    autosave.checked = cfg.general.autosave;
+    animations.checked = cfg.general.settings_animations;
+    syncAnimations();
     checkUpdates.checked = cfg.general.check_updates;
     autoUpdate.checked = cfg.general.auto_update;
     syncUpdateOptions();
     el.hideUninstallers.checked = !!cfg.general.hide_uninstallers;
     el.uwpBadge.checked = !!cfg.general.show_uwp_badge;
+    el.pinIcon.checked = cfg.general.show_pin_icon;
     el.powerButtons.checked = cfg.general.show_power_buttons !== false;
     el.displayMode.value = cfg.general.display_mode || "all";
     el.pinnedLayout.value = cfg.general.pinned_layout || "grid";
@@ -517,28 +554,37 @@
     el.height.value = cfg.window.max_height;
     el.offsetY.value = cfg.window.offset_y;
 
-    loadThemes(available);
     fillThemes(el.theme, cfg.window.theme);
-    addPreview(globalPreview);
-    modules.forEach(addModule);
-    document.getElementById("planned").hidden = !modules.some((m) => !m.implemented);
-    activateTab("modules");
+    for (const [id, view] of moduleViews) {
+      view.toggle.checked = cfg.modules[id] ?? (id === "launcher");
+      fillThemes(view.select, cfg.module_themes?.[id], true);
+      if (!view.toggle.checked && view.navButton.classList.contains("active")) navigate("modules");
+    }
     refreshModules();
-    saveButton.disabled = false;
-
-    el.pathsInfo.innerHTML = "";
-    addPathRow("Проиндексировано:", `${paths.appCount} программ`);
-    addPathRow("Конфиг:", paths.configDir);
-    addPathRow("Темы:", paths.themesDir);
-    addPathRow("Кэш иконок:", paths.iconsDir);
-
     syncAllSliders();
-    updateStatus.textContent = "Установлена версия " + paths.version;
-    if (checkUpdates.checked) runUpdate(true);
   }
 
-  saveButton.addEventListener("click", async () => {
-    if (!currentConfig) return;
+  function syncSaveControls() {
+    const busy = !currentConfig || saving || main.inert;
+    autosave.disabled = busy;
+    discardButton.disabled = busy || !dirty;
+    saveButton.disabled = busy || autosave.checked;
+    saveButton.title = autosave.checked ? "Изменения сохраняются автоматически" : "";
+  }
+
+  function showSaveStatus(message, kind = "info") {
+    clearTimeout(statusTimer);
+    saveStatus.dataset.kind = kind;
+    saveStatus.textContent = message;
+    if (kind === "success") {
+      statusTimer = setTimeout(() => (saveStatus.textContent = ""), 2500);
+    }
+  }
+
+  async function saveChanges() {
+    if (!currentConfig || saving || main.inert) return;
+    clearTimeout(autosaveTimer);
+    const snapshot = revision;
     const blacklist = el.blacklist.value
       .split(/\r?\n/)
       .map((s) => s.trim())
@@ -559,6 +605,9 @@
       general: {
         ...currentConfig.general,
         autostart: el.autostart.checked,
+        autosave: autosave.checked,
+        settings_animations: animations.checked,
+        show_pin_icon: el.pinIcon.checked,
         check_updates: checkUpdates.checked,
         auto_update: checkUpdates.checked && autoUpdate.checked,
         hide_uninstallers: el.hideUninstallers.checked,
@@ -593,20 +642,39 @@
     };
 
     try {
-      clearTimeout(statusTimer);
-      saveButton.disabled = true;
+      saving = true;
+      syncSaveControls();
+      showSaveStatus("Сохранение…");
       await invoke("save_config", { newConfig: updated });
       currentConfig = updated;
+      if (revision !== snapshot) return;
       dirty = false;
-      saveStatus.style.color = "#14c890";
-      saveStatus.textContent = "Сохранено и применено";
-      statusTimer = setTimeout(() => (saveStatus.textContent = ""), 2500);
+      showSaveStatus("Сохранено и применено", "success");
     } catch (err) {
-      saveStatus.style.color = "#e56464";
-      saveStatus.textContent = `Ошибка: ${err}`;
+      showSaveStatus(`Ошибка: ${err}`, "error");
     } finally {
-      saveButton.disabled = false;
+      saving = false;
+      syncSaveControls();
+      if (revision !== snapshot && autosave.checked) scheduleSave();
     }
+  }
+
+  function scheduleSave() {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(saveChanges, 450);
+  }
+  saveButton.addEventListener("click", saveChanges);
+  autosave.addEventListener("change", () => {
+    markDirty();
+    saveChanges();
+  });
+  discardButton.addEventListener("click", () => {
+    if (!currentConfig || saving) return;
+    clearTimeout(autosaveTimer);
+    restoreForm(currentConfig);
+    dirty = false;
+    syncSaveControls();
+    showSaveStatus("Изменения отменены", "success");
   });
 
   document.getElementById("btn-open-config").addEventListener("click", () => {
@@ -616,14 +684,15 @@
     invoke("open_themes_folder");
   });
   function markDirty() {
+    if (!currentConfig) return;
+    revision++;
     dirty = true;
-    clearTimeout(statusTimer);
-    saveStatus.style.color = "";
-    saveStatus.textContent = "Есть несохранённые изменения";
+    syncSaveControls();
+    showSaveStatus(autosave.checked ? "Сохранение…" : "Есть несохранённые изменения");
+    if (autosave.checked) scheduleSave();
   }
   main.addEventListener("input", markDirty);
   init().catch((err) => {
-    saveStatus.style.color = "var(--danger)";
-    saveStatus.textContent = "Ошибка загрузки настроек: " + err;
+    showSaveStatus("Ошибка загрузки настроек: " + err, "error");
   });
 })();

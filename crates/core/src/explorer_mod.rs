@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -258,6 +257,13 @@ fn resolve_symbols_from_pdb_dir(dll_path: &Path, pdb_dir: &Path) -> Result<(u32,
     }
 }
 
+fn symbol_url(rsds: &RsdsInfo) -> String {
+    format!(
+        "https://msdl.microsoft.com/download/symbols/{}/{}/{}",
+        rsds.pdb_name, rsds.key, rsds.pdb_name
+    )
+}
+
 pub fn resolve_twinui_symbols() -> Result<TwinuiSymbols> {
     let sys_root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -284,27 +290,15 @@ pub fn resolve_twinui_symbols() -> Result<TwinuiSymbols> {
         }
     }
 
-    // Скачиваем точный PDB с сервера символов Microsoft (встроенный curl.exe Windows 11).
+    // Загрузка выполняется на рабочем потоке без запуска консольного процесса.
     let pdb_dir = local_root.join("tmp_pdb");
     std::fs::create_dir_all(&pdb_dir)?;
     let pdb_file = pdb_dir.join(&rsds.pdb_name);
-    let url = format!(
-        "https://msdl.microsoft.com/download/symbols/{}/{}/{}",
-        rsds.pdb_name, rsds.key, rsds.pdb_name
-    );
+    let url = symbol_url(&rsds);
     log::info!("Загружаем символы twinui.pcshell.dll ({})...", rsds.key);
-    let status = Command::new("curl.exe")
-        .args(["-sSL", "--fail", "--max-time", "45", "-o"])
-        .arg(&pdb_file)
-        .arg(&url)
-        .status()
-        .context("Не удалось запустить curl.exe для загрузки PDB")?;
-    if !status.success() {
-        let _ = std::fs::remove_dir_all(&pdb_dir);
-        anyhow::bail!("Ошибка загрузки PDB с Microsoft Symbol Server: {status}");
-    }
-
-    let res = resolve_symbols_from_pdb_dir(&dll_path, &pdb_dir);
+    let res = download_symbols(&url, &pdb_file)
+        .context("Ошибка загрузки PDB с Microsoft Symbol Server")
+        .and_then(|_| resolve_symbols_from_pdb_dir(&dll_path, &pdb_dir));
     let _ = std::fs::remove_dir_all(&pdb_dir);
     let (rva_show_start, rva_state_show_start) = res?;
 
@@ -320,6 +314,19 @@ pub fn resolve_twinui_symbols() -> Result<TwinuiSymbols> {
         sym.rva_state_show_start
     );
     Ok(sym)
+}
+
+fn download_symbols(url: &str, path: &std::path::Path) -> Result<()> {
+    let mut response = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .timeout(Duration::from_secs(45))
+        .build()?
+        .get(url)
+        .send()?
+        .error_for_status()?;
+    let mut file = std::fs::File::create(path)?;
+    response.copy_to(&mut file)?;
+    Ok(())
 }
 
 fn locate_source_dll() -> Option<PathBuf> {
@@ -596,6 +603,20 @@ impl Drop for ExplorerModManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Downloads matching Windows symbols into an isolated temporary directory"]
+    fn download_symbols_without_cache() -> Result<()> {
+        let dll = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("twinui.pcshell.dll");
+        let rsds = parse_pe_rsds(&std::fs::read(dll)?)?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join(&rsds.pdb_name);
+        download_symbols(&symbol_url(&rsds), &file)?;
+        assert!(std::fs::read(file)?.starts_with(b"Microsoft C/C++ MSF"));
+        Ok(())
+    }
 
     #[test]
     fn shared_config_size_reasonable() {

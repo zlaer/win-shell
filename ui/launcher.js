@@ -1,6 +1,7 @@
 (() => {
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
+  document.addEventListener("contextmenu", event => event.preventDefault());
 
   const input = document.getElementById("search-input");
   const shell = document.getElementById("shell");
@@ -67,6 +68,16 @@
     } catch (e) {
       console.error("theme load failed:", e);
     }
+  }
+
+  function pinIcon() {
+    const icon = document.createElement("span");
+    icon.className = "badge-pin";
+    icon.title = "Закреплено";
+    icon.setAttribute("role", "img");
+    icon.setAttribute("aria-label", icon.title);
+    icon.innerHTML = '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14 3 7 7m-6-6-5 5-4 1-2 2 8 8 2-2 1-4 5-5M8 16l-5 5"/></svg>';
+    return icon;
   }
 
   function iconElement(app, sizeClass = "") {
@@ -319,11 +330,8 @@
 
           const badges = document.createElement("div");
           badges.className = "row-badges";
-          if (res.display_mode !== "pinned") {
-            const b = document.createElement("span");
-            b.className = "badge badge-pin";
-            b.textContent = "PIN";
-            badges.appendChild(b);
+          if (res.show_pin_icon && res.display_mode !== "pinned") {
+            badges.appendChild(pinIcon());
           }
           if (res.show_uwp_badge && item.app.kind === "uwp") {
             const b = document.createElement("span");
@@ -387,11 +395,8 @@
 
       const badges = document.createElement("div");
       badges.className = "row-badges";
-      if (item.pinned) {
-        const b = document.createElement("span");
-        b.className = "badge badge-pin";
-        b.textContent = "PIN";
-        badges.appendChild(b);
+      if (res.show_pin_icon && item.pinned) {
+        badges.appendChild(pinIcon());
       }
       if (res.show_uwp_badge && item.app.kind === "uwp") {
         const b = document.createElement("span");
@@ -435,10 +440,8 @@
     if (!item) return;
     if (item.kind === "app") {
       await invoke("launch_app", { id: item.data.id, asAdmin });
-      resetInput();
     } else if (item.kind === "cmd") {
       await invoke("run_system_action", { action: item.data.action });
-      resetInput();
     }
   }
 
@@ -475,10 +478,8 @@
     try {
       if (action === "open") {
         await invoke("launch_app", { id: app.id, asAdmin: false });
-        resetInput();
       } else if (action === "admin") {
         await invoke("launch_app", { id: app.id, asAdmin: true });
-        resetInput();
       } else if (action === "pin") {
         await invoke("toggle_pin", { id: app.id });
         await runQuery();
@@ -690,7 +691,6 @@
       }
       if (lastResponse?.mode === "run" && lastResponse.run_text) {
         await invoke("run_shell_command", { command: lastResponse.run_text });
-        resetInput();
         return;
       }
       await activateIndex(selectedIndex, e.ctrlKey && e.shiftKey);
@@ -709,37 +709,55 @@
   });
 
   function focusSearchInput() {
-    if (contextMenu.classList.contains("hidden")) {
+    if (!shell.inert && contextMenu.classList.contains("hidden") &&
+        powerToggle.getAttribute("aria-expanded") !== "true") {
       input.focus({ preventScroll: true });
     }
   }
 
   window.addEventListener("focus", focusSearchInput);
-  listen("launcher-focus", () => {
-    if (!shell.inert) focusSearchInput();
-  });
+  listen("launcher-focus", focusSearchInput);
 
+  let closingToken = null;
   listen("launcher-closing", async ({ payload: [effect, duration, token] }) => {
+    closingToken = token;
     clearTimeout(pendingCopyHide);
     stopPageMotion();
     hideContextMenu();
     closePowerMenu();
     shell.inert = true;
     await launcherMotion.play(shell, effect, duration, false, true, motionBase);
-    if (duration && shell.inert) await invoke("finish_launcher_hide", { token });
+    if (duration && closingToken === token) await invoke("finish_launcher_hide", { token });
   });
 
-  listen("launcher-opened", ({ payload: [effect, duration] }) => {
-    clearTimeout(pendingCopyHide);
+  function prepareSearch() {
+    closingToken = null;
+    clearTimeout(searchTimer);
+    ++queryVersion;
+    resetInput();
     shell.inert = false;
+    focusSearchInput();
+  }
+
+  // Готовим пустое поле, пока окно скрыто. При следующем показе пользователь
+  // уже может печатать до прихода события launcher-opened.
+  listen("launcher-hidden", ({ payload: token }) => {
+    if (token === closingToken) prepareSearch();
+  });
+
+  listen("launcher-opened", ({ payload: [effect, duration, token] }) => {
+    clearTimeout(pendingCopyHide);
+    if (closingToken !== null) prepareSearch(); // Прервана анимация закрытия.
     document.body.classList.remove("keyboard-selection");
     content.scrollTop = 0;
-    launcherMotion.play(shell, effect, duration, true, false, motionBase);
-    resetInput();
     focusSearchInput();
-    requestAnimationFrame(focusSearchInput);
-    setTimeout(focusSearchInput, 45);
+    if (!document.hasFocus()) invoke("launcher_input_ready", { token });
+    launcherMotion.play(shell, effect, duration, true, false, motionBase);
     runQuery();
+  }).then(() => {
+    // Окно могли открыть до регистрации обработчиков при холодном старте.
+    focusSearchInput();
+    return invoke("launcher_input_ready", { token: null });
   });
 
   listen("apps-reloaded", () => {
