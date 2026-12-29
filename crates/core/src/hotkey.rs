@@ -1,5 +1,4 @@
 use crate::config::GeneralConfig;
-use crate::explorer_mod::{resolve_twinui_symbols, ExplorerModManager, TwinuiSymbols};
 use crate::guard;
 use anyhow::Result;
 use once_cell::sync::OnceCell;
@@ -10,35 +9,31 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows::core::{BSTR, PCWSTR, PWSTR, VARIANT};
 use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
-    PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, SetWinEventHook, TreeScope_Descendants, UnhookWinEvent,
-    UIA_AutomationIdPropertyId, HWINEVENTHOOK,
+    CUIAutomation, IUIAutomation, SetWinEventHook, TreeScope_Descendants,
+    UIA_AutomationIdPropertyId, UnhookWinEvent, HWINEVENTHOOK,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT, INPUT_0,
-    INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_ESCAPE, VK_LWIN,
-    VK_RETURN, VK_RWIN, VK_SPACE, VK_TAB,
+    RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_ESCAPE, VK_LWIN, VK_RETURN, VK_RWIN,
+    VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-    FindWindowExW, FindWindowW, GetAncestor, GetForegroundWindow, GetMessageW,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, RegisterClassW,
-    SetForegroundWindow, SetWindowPos, SetWindowsHookExW, ShowWindowAsync, TranslateMessage,
-    UnhookWindowsHookEx, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, GA_ROOT, HHOOK,
-    HWND_MESSAGE, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNA, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_HOTKEY, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, FindWindowW,
+    GetAncestor, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, IsWindowVisible,
+    PostMessageW, RegisterClassW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    EVENT_SYSTEM_FOREGROUND, GA_ROOT, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
+    LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
+    WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WNDCLASSW,
 };
 
 const HOTKEY_ID: i32 = 1;
@@ -47,11 +42,9 @@ const WM_SHUTDOWN_HOOK: u32 = WM_APP + 11;
 const WM_WIN_TAP: u32 = WM_APP + 12;
 const WM_START_BTN_CLICK: u32 = WM_APP + 13;
 const WM_HIDE_LAUNCHER: u32 = WM_APP + 14;
-const WM_EXPLORER_START_TOGGLE: u32 = WM_APP + 15;
-const WM_EXPLORER_MOD_INSTALL: u32 = WM_APP + 16;
 
-// Неиспользуемая виртуальная клавиша 0xE8 маскирует одиночное нажатие Win,
-// не ломая Win+E / Win+D / Win+Tab / Win+Shift+S.
+// Неназначенный код отменяет системное действие одиночной Win.
+// Не используем Alt или Ctrl: у них могут быть глобальные привязки.
 const VK_MENU_MASK: u32 = 0xE8;
 const WIN_SHELL_EXTRA_INFO: usize = 0x5749_4E53; // "WINS"
 
@@ -99,10 +92,15 @@ pub fn parse_hotkey(combo: &str) -> Result<ParsedHotkey> {
         anyhow::bail!("В комбинации '{combo}' не указана основная клавиша");
     };
     if mods == MOD_NOREPEAT.0 {
-        anyhow::bail!("Укажите модификатор (Alt, Ctrl, Shift или Win) для безопасного RegisterHotKey");
+        anyhow::bail!(
+            "Укажите модификатор (Alt, Ctrl, Shift или Win) для безопасного RegisterHotKey"
+        );
     }
 
-    Ok(ParsedHotkey { modifiers: mods, vk })
+    Ok(ParsedHotkey {
+        modifiers: mods,
+        vk,
+    })
 }
 
 struct AtomicRect {
@@ -216,64 +214,12 @@ fn post_hide_launcher(ctx: &HookContext) {
     }
 }
 
-fn is_window_uncloaked(hwnd_val: usize) -> bool {
-    if hwnd_val == 0 {
-        return false;
-    }
-    unsafe {
-        let mut cloaked: u32 = 1;
-        let ok = DwmGetWindowAttribute(
-            HWND(hwnd_val as *mut _),
-            DWMWA_CLOAKED,
-            &mut cloaked as *mut _ as *mut _,
-            std::mem::size_of::<u32>() as u32,
-        )
-        .is_ok();
-        ok && cloaked == 0
-    }
-}
-
-pub fn is_any_start_window_uncloaked() -> bool {
-    let Some(ctx) = HOOK_CTX.get() else {
-        return false;
-    };
-    is_window_uncloaked(ctx.search_hwnd.load(Ordering::Relaxed))
-        || is_window_uncloaked(ctx.start_hwnd.load(Ordering::Relaxed))
-}
-
 #[inline]
 fn now_ms() -> u64 {
     MONO_START
         .get()
         .map(|t| t.elapsed().as_millis() as u64)
         .unwrap_or(0)
-}
-
-pub fn should_suppress_start_popup() -> bool {
-    let Some(ctx) = HOOK_CTX.get() else {
-        return false;
-    };
-    let active = ctx.win_hook_enabled.load(Ordering::Relaxed)
-        || ctx.start_btn_hook_enabled.load(Ordering::Relaxed);
-    if !active || ctx.game_blocked.load(Ordering::Relaxed) {
-        return false;
-    }
-    let tap = ctx.last_swallow_tap_ms.load(Ordering::Relaxed)
-        .max(ctx.last_explorer_toggle_ms.load(Ordering::Relaxed));
-    suppress_popup_after(
-        now_ms(),
-        tap,
-        ctx.last_combo_ms.load(Ordering::Relaxed),
-        ctx.launcher_visible.load(Ordering::Relaxed),
-    )
-}
-
-fn suppress_popup_after(now: u64, tap: u64, combo: u64, visible: bool) -> bool {
-    // Новое одиночное нажатие отменяет исключение для предыдущего Win+… .
-    if combo > 0 && combo >= tap && now.saturating_sub(combo) < 2000 {
-        return false;
-    }
-    visible || (tap > 0 && now.saturating_sub(tap) < 1200)
 }
 
 pub fn mark_launcher_shown() {
@@ -326,170 +272,15 @@ struct HookContext {
     start_btn_swallowed: AtomicBool,
     start_rect_count: AtomicUsize,
     start_rects: [AtomicRect; MAX_START_RECTS],
-    last_swallow_tap_ms: AtomicU64,
-    last_combo_ms: AtomicU64,
-    last_search_combo_ms: AtomicU64,
     last_win_down_ms: AtomicU64,
     last_shown_ms: AtomicU64,
-    last_explorer_toggle_ms: AtomicU64,
     launcher_hwnd: AtomicUsize,
     launcher_visible: AtomicBool,
-    search_hwnd: AtomicUsize,
-    start_hwnd: AtomicUsize,
-    start_menu_suppressed: AtomicBool,
-    search_host_suppressed: AtomicBool,
-    explorer_mod_active: AtomicBool,
     shutting_down: AtomicBool,
-    visibility_lock: Mutex<()>,
 }
 
 static MONO_START: OnceCell<Instant> = OnceCell::new();
 static HOOK_CTX: OnceCell<HookContext> = OnceCell::new();
-
-unsafe fn force_fg_hwnd(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() {
-        return false;
-    }
-    if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
-        return true;
-    }
-    let fg = GetForegroundWindow();
-    let cur = GetCurrentThreadId();
-    let fgt = if !fg.0.is_null() {
-        GetWindowThreadProcessId(fg, None)
-    } else {
-        0
-    };
-    let attached = if fgt != 0 && fgt != cur {
-        AttachThreadInput(cur, fgt, true).as_bool()
-    } else {
-        false
-    };
-    let _ = BringWindowToTop(hwnd);
-    let _ = SetForegroundWindow(hwnd);
-    if attached {
-        let _ = AttachThreadInput(cur, fgt, false);
-    }
-    is_same_root_window(GetForegroundWindow().0 as usize, hwnd.0 as usize)
-}
-
-/// Находит CoreWindow процессов StartMenuExperienceHost.exe и SearchHost.exe.
-/// В Windows 11 эти окна скрыты от EnumWindows, поэтому используем FindWindowExW.
-unsafe fn refresh_shell_core_windows(ctx: &HookContext) {
-    let cls: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
-    let mut prev = HWND::default();
-    let mut found_start = 0usize;
-    let mut found_search = 0usize;
-
-    while let Ok(h) = FindWindowExW(HWND::default(), prev, PCWSTR(cls.as_ptr()), None) {
-        if h.0.is_null() {
-            break;
-        }
-        prev = h;
-        let hv = h.0 as usize;
-        match shell_window_kind(hv) {
-            Some(ShellWindowKind::Start) => found_start = hv,
-            Some(ShellWindowKind::Search) => found_search = hv,
-            None => {}
-        }
-        if found_start != 0 && found_search != 0 {
-            break;
-        }
-    }
-
-    ctx.start_hwnd.store(found_start, Ordering::Relaxed);
-    ctx.search_hwnd.store(found_search, Ordering::Relaxed);
-}
-
-unsafe fn set_search_host_visible(hwnd: HWND, visible: bool) {
-    // Без SWP_ASYNCWINDOWPOS: SearchHost.exe игнорирует асинхронный SW_HIDE/SWP_HIDEWINDOW.
-    let base = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-    let flags = if visible {
-        base | SWP_SHOWWINDOW
-    } else {
-        base | SWP_HIDEWINDOW
-    };
-    let _ = SetWindowPos(hwnd, HWND::default(), 0, 0, 0, 0, flags);
-}
-
-unsafe fn set_start_menu_hidden_locked(ctx: &HookContext, hidden: bool) {
-    let mut start_hv = ctx.start_hwnd.load(Ordering::Relaxed);
-    let mut search_hv = ctx.search_hwnd.load(Ordering::Relaxed);
-    if start_hv == 0
-        || !IsWindow(HWND(start_hv as *mut _)).as_bool()
-        || search_hv == 0
-        || !IsWindow(HWND(search_hv as *mut _)).as_bool()
-    {
-        refresh_shell_core_windows(ctx);
-        start_hv = ctx.start_hwnd.load(Ordering::Relaxed);
-        search_hv = ctx.search_hwnd.load(Ordering::Relaxed);
-    }
-
-    if start_hv != 0 {
-        let hwnd = HWND(start_hv as *mut _);
-        if IsWindow(hwnd).as_bool() {
-            if hidden {
-                if !ctx.start_menu_suppressed.swap(true, Ordering::Relaxed) {
-                    log::info!("Подавление окна Пуска активно (hwnd=0x{start_hv:X})");
-                }
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = ShowWindowAsync(hwnd, SW_HIDE);
-                }
-            } else if ctx.start_menu_suppressed.swap(false, Ordering::Relaxed) {
-                // SW_SHOWNA восстанавливает WS_VISIBLE, не раскрывая меню Пуск (cloak остаётся 2).
-                let _ = ShowWindowAsync(hwnd, SW_SHOWNA);
-                log::info!("Окно Пуска восстановлено (hwnd=0x{start_hv:X})");
-            }
-        }
-    }
-
-    if search_hv != 0 {
-        let hwnd = HWND(search_hv as *mut _);
-        if IsWindow(hwnd).as_bool() {
-            // Если пользователь явно нажал Win+S / Win+Q — оставляем SearchHost видимым, пока он открыт.
-            let last_search = ctx.last_search_combo_ms.load(Ordering::Relaxed);
-            let search_allowed = last_search > 0
-                && (now_ms().saturating_sub(last_search) < 5000 || is_window_uncloaked(search_hv));
-            if hidden && !search_allowed {
-                if last_search > 0 {
-                    ctx.last_search_combo_ms.store(0, Ordering::Relaxed);
-                }
-                if !ctx.search_host_suppressed.swap(true, Ordering::Relaxed) {
-                    log::info!("Подавление SearchHost активно (hwnd=0x{search_hv:X})");
-                }
-                if IsWindowVisible(hwnd).as_bool() {
-                    set_search_host_visible(hwnd, false);
-                }
-            } else if ctx.search_host_suppressed.swap(false, Ordering::Relaxed) {
-                // SWP_SHOWWINDOW восстанавливает WS_VISIBLE, сохраняя cloak=2 (без вспышки Поиска).
-                set_search_host_visible(hwnd, true);
-                log::info!("Окно SearchHost восстановлено (hwnd=0x{search_hv:X})");
-            }
-        }
-    }
-}
-
-fn sync_start_menu_visibility(ctx: &HookContext) {
-    let _guard = ctx.visibility_lock.lock();
-    // При замене только кнопки не мешаем системной клавише Win.
-    let want_hidden = !ctx.shutting_down.load(Ordering::Relaxed)
-        && ctx.win_hook_enabled.load(Ordering::Relaxed)
-        && (!ctx.explorer_mod_active.load(Ordering::Relaxed)
-            || (ctx.start_menu_suppressed.load(Ordering::Relaxed) && should_suppress_start_popup()))
-        && !ctx.game_blocked.load(Ordering::Relaxed);
-    unsafe {
-        set_start_menu_hidden_locked(ctx, want_hidden);
-    }
-}
-
-fn restore_start_menu_if_suppressed() {
-    if let Some(ctx) = HOOK_CTX.get() {
-        let _guard = ctx.visibility_lock.lock();
-        unsafe {
-            set_start_menu_hidden_locked(ctx, false);
-        }
-    }
-}
 
 fn make_key_input(vk: u32, scan: u32, extended: bool, key_up: bool) -> INPUT {
     let mut flags = KEYBD_EVENT_FLAGS(0);
@@ -515,6 +306,13 @@ fn make_key_input(vk: u32, scan: u32, extended: bool, key_up: bool) -> INPUT {
 
 unsafe fn send_keys(inputs: &[INPUT]) {
     let _ = SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
+}
+
+unsafe fn cancel_start_menu() {
+    send_keys(&[
+        make_key_input(VK_MENU_MASK, 0, false, false),
+        make_key_input(VK_MENU_MASK, 0, false, true),
+    ]);
 }
 
 unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -544,9 +342,7 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                             if ctx.game_blocked.load(Ordering::Relaxed) {
                                 return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
                             }
-                            // Отложенный Win DOWN + маска vkE8:
-                            // 1) VK_LWIN/VK_RWIN вообще не уходят в win32k при одиночном нажатии/спаме;
-                            // 2) vkE8 гасит любую возможную активацию Start/Search и даёт окну приоритет фокуса.
+                            // Ждём отпускания Win или второй клавиши сочетания.
                             if ctx.win_injected_down.swap(false, Ordering::Relaxed) {
                                 let prev_vk = ctx.which_win_vk.load(Ordering::Relaxed);
                                 let prev_scan = ctx.which_win_scan.load(Ordering::Relaxed);
@@ -557,10 +353,7 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                             ctx.combo_used.store(false, Ordering::Relaxed);
                             ctx.win_phys_down.store(true, Ordering::Relaxed);
                             ctx.last_win_down_ms.store(now, Ordering::Relaxed);
-                            send_keys(&[
-                                make_key_input(VK_MENU_MASK, 0, false, false),
-                                make_key_input(VK_MENU_MASK, 0, false, true),
-                            ]);
+                            cancel_start_menu();
                             return LRESULT(1);
                         } else if is_up {
                             if ctx.win_phys_down.swap(false, Ordering::Relaxed) {
@@ -569,7 +362,6 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                                 let win_vk = ctx.which_win_vk.load(Ordering::Relaxed);
                                 let win_scan = ctx.which_win_scan.load(Ordering::Relaxed);
                                 if injected || combo {
-                                    ctx.last_combo_ms.store(now_ms(), Ordering::Relaxed);
                                     if injected {
                                         // 0xE8 перед Win UP предотвращает открытие Пуска при отмене Win+Shift.
                                         send_keys(&[
@@ -580,12 +372,8 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                                     }
                                     return LRESULT(1);
                                 }
-                                // Одиночное нажатие Win: в win32k не уходит VK_LWIN/VK_RWIN, только маска vkE8.
-                                send_keys(&[
-                                    make_key_input(VK_MENU_MASK, 0, false, false),
-                                    make_key_input(VK_MENU_MASK, 0, false, true),
-                                ]);
-                                ctx.last_swallow_tap_ms.store(now_ms(), Ordering::Relaxed);
+                                // Обрабатываем одиночную Win до того, как Пуск сменит состояние.
+                                cancel_start_menu();
                                 let hwnd = ctx.hook_hwnd.load(Ordering::Relaxed);
                                 if hwnd != 0 {
                                     let _ = PostMessageW(
@@ -596,25 +384,12 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                                     );
                                 }
                                 return LRESULT(1);
-                            } else if !ctx.game_blocked.load(Ordering::Relaxed) {
-                                return LRESULT(1);
                             }
+                            // Если нажатие получила Windows (например, в игре), отпускание
+                            // тоже должно дойти до неё, даже если режим уже изменился.
                         }
                     } else if is_down && ctx.win_phys_down.load(Ordering::Relaxed) {
                         ctx.combo_used.store(true, Ordering::Relaxed);
-                        let now = now_ms();
-                        ctx.last_combo_ms.store(now, Ordering::Relaxed);
-                        // Для явных Win+S / Win+Q временно возвращаем SearchHost вне потока WH_KEYBOARD_LL.
-                        if kb.vkCode == 0x53 || kb.vkCode == 0x51 {
-                            ctx.last_search_combo_ms.store(now, Ordering::Relaxed);
-                            let sh = ctx.search_hwnd.load(Ordering::Relaxed);
-                            if sh != 0 && ctx.search_host_suppressed.swap(false, Ordering::Relaxed)
-                            {
-                                let _ = thread::spawn(move || unsafe {
-                                    set_search_host_visible(HWND(sh as *mut _), true);
-                                });
-                            }
-                        }
                         if !ctx.win_injected_down.swap(true, Ordering::Relaxed) {
                             let win_vk = ctx.which_win_vk.load(Ordering::Relaxed);
                             let win_scan = ctx.which_win_scan.load(Ordering::Relaxed);
@@ -643,7 +418,10 @@ unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     let x = ms.pt.x;
                     let y = ms.pt.y;
                     let blocked = ctx.game_blocked.load(Ordering::Relaxed);
-                    let count = ctx.start_rect_count.load(Ordering::Relaxed).min(MAX_START_RECTS);
+                    let count = ctx
+                        .start_rect_count
+                        .load(Ordering::Relaxed)
+                        .min(MAX_START_RECTS);
                     let hit = !blocked && ctx.start_rects[..count].iter().any(|r| r.contains(x, y));
                     // Обе половины клика обрабатывает один владелец. При уходе
                     // курсора за границы кнопки отпускание отменяет действие.
@@ -652,11 +430,10 @@ unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARA
                         if hit {
                             return LRESULT(1);
                         }
-                    } else if ctx.start_btn_swallowed.swap(false, Ordering::Relaxed) {
-                        if !hit {
+                    } else if let Some(toggle) = finish_start_click(&ctx.start_btn_swallowed, hit) {
+                        if !toggle {
                             return LRESULT(1);
                         }
-                        ctx.last_swallow_tap_ms.store(now_ms(), Ordering::Relaxed);
                         let hwnd = ctx.hook_hwnd.load(Ordering::Relaxed);
                         if hwnd != 0 {
                             let _ = PostMessageW(
@@ -675,6 +452,12 @@ unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARA
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
+// None — нажатие получила сама панель задач. Перехваченную пару завершаем
+// ровно один раз, даже если курсор успел уйти за пределы кнопки.
+fn finish_start_click(pressed: &AtomicBool, hit: bool) -> Option<bool> {
+    pressed.swap(false, Ordering::Relaxed).then_some(hit)
+}
+
 unsafe extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
     event: u32,
@@ -684,56 +467,18 @@ unsafe extern "system" fn win_event_proc(
     _event_thread: u32,
     _event_time: u32,
 ) {
-    if event == EVENT_SYSTEM_FOREGROUND || event == EVENT_OBJECT_UNCLOAKED {
-        let hv = hwnd.0 as usize;
-        if let Some(ctx) = HOOK_CTX.get() {
-            let start_hv = ctx.start_hwnd.load(Ordering::Relaxed);
-            let search_hv = ctx.search_hwnd.load(Ordering::Relaxed);
-            // Реагируем только на реальные CoreWindow Пуска/Поиска (игнорируем служебные IME/Tooltip окна).
-            let kind = if hv != 0 && hv == search_hv {
-                Some(ShellWindowKind::Search)
-            } else if hv != 0 && hv == start_hv {
-                Some(ShellWindowKind::Start)
-            } else {
-                None
-            };
-
-            if kind.is_some() {
-                if should_suppress_start_popup() {
-                    if kind == Some(ShellWindowKind::Search) {
-                        set_search_host_visible(HWND(hv as *mut _), false);
-                        ctx.search_host_suppressed.store(true, Ordering::Relaxed);
-                    } else {
-                        let _ = ShowWindowAsync(HWND(hv as *mut _), SW_HIDE);
-                        ctx.start_menu_suppressed.store(true, Ordering::Relaxed);
-                    }
-                    // Запоздалое событие Пуска не должно поднимать окно прошлого сеанса.
-                    // Возврат фокуса при закрытии выполняет только UI-поток.
-                    let target = ctx.launcher_hwnd.load(Ordering::Relaxed);
-                    let fg = GetForegroundWindow().0 as usize;
-                    if ctx.launcher_visible.load(Ordering::Relaxed)
-                        && target != 0 && target != hv
-                        && (fg == 0 || fg == hv)
-                    {
-                        let ok = force_fg_hwnd(HWND(target as *mut _));
-                        // Если удержать фокус на лаунчере не удалось вне окна открытия — закрываем его.
-                        if ctx.launcher_visible.load(Ordering::Relaxed)
-                            && !is_within_show_grace(180)
-                            && !ok
-                        {
-                            post_hide_launcher(ctx);
-                        }
-                    }
-                }
-            } else if event == EVENT_SYSTEM_FOREGROUND
-                && ctx.launcher_visible.load(Ordering::Relaxed)
-                && !is_within_show_grace(180)
-            {
-                let launcher_hv = ctx.launcher_hwnd.load(Ordering::Relaxed);
-                if launcher_hv != 0 && hv != 0 && !is_same_root_window(hv, launcher_hv) {
-                    post_hide_launcher(ctx);
-                }
-            }
+    if event != EVENT_SYSTEM_FOREGROUND {
+        return;
+    }
+    if let Some(ctx) = HOOK_CTX.get() {
+        let launcher = ctx.launcher_hwnd.load(Ordering::Relaxed);
+        if ctx.launcher_visible.load(Ordering::Relaxed)
+            && !is_within_show_grace(180)
+            && launcher != 0
+            && !hwnd.0.is_null()
+            && !is_same_root_window(hwnd.0 as usize, launcher)
+        {
+            post_hide_launcher(ctx);
         }
     }
 }
@@ -806,7 +551,6 @@ pub struct HotkeyService {
     desired_combo: Arc<RwLock<String>>,
     desired_win_hook: Arc<AtomicBool>,
     desired_start_btn_hook: Arc<AtomicBool>,
-    explorer_mod: Arc<Mutex<Option<ExplorerModManager>>>,
     stopped: AtomicBool,
     thread_handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -840,30 +584,12 @@ impl HotkeyService {
                 AtomicRect::empty(),
                 AtomicRect::empty(),
             ],
-            last_swallow_tap_ms: AtomicU64::new(0),
-            last_combo_ms: AtomicU64::new(0),
-            last_search_combo_ms: AtomicU64::new(0),
             last_win_down_ms: AtomicU64::new(0),
             last_shown_ms: AtomicU64::new(0),
-            last_explorer_toggle_ms: AtomicU64::new(0),
             launcher_hwnd: AtomicUsize::new(0),
             launcher_visible: AtomicBool::new(false),
-            search_hwnd: AtomicUsize::new(0),
-            start_hwnd: AtomicUsize::new(0),
-            start_menu_suppressed: AtomicBool::new(false),
-            search_host_suppressed: AtomicBool::new(false),
-            explorer_mod_active: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
-            visibility_lock: Mutex::new(()),
         });
-
-        let explorer_mod: Arc<Mutex<Option<ExplorerModManager>>> = Arc::new(Mutex::new(None));
-        let explorer_mod_bg = explorer_mod.clone();
-        let explorer_mod_hk = explorer_mod.clone();
-        let pending_symbols: Arc<Mutex<Option<TwinuiSymbols>>> = Arc::new(Mutex::new(None));
-        let pending_symbols_hk = pending_symbols.clone();
-        let install_in_flight = Arc::new(AtomicBool::new(false));
-        let install_in_flight_hk = install_in_flight.clone();
 
         let guard_bg = general_cfg.clone();
         thread::Builder::new()
@@ -873,7 +599,6 @@ impl HotkeyService {
                 let automation: Option<IUIAutomation> =
                     CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
 
-                let mut tick = 0u32;
                 loop {
                     let Some(ctx) = HOOK_CTX.get() else {
                         break;
@@ -887,47 +612,6 @@ impl HotkeyService {
                     let any_hook = win_on || start_btn_on;
                     let blocked = any_hook && guard::is_blocked(&guard_bg.read()).is_some();
                     ctx.game_blocked.store(blocked, Ordering::Relaxed);
-
-                    let prev_mod_active = ctx.explorer_mod_active.load(Ordering::Relaxed);
-                    let mod_active = if let Some(m) = explorer_mod_bg.try_lock() {
-                        if let Some(mgr) = m.as_ref() {
-                            let hooked = mgr.is_hooked();
-                            mgr.set_flags(win_on, false);
-                            mgr.set_game_blocked(blocked);
-                            hooked
-                        } else {
-                            false
-                        }
-                    } else {
-                        prev_mod_active
-                    };
-                    ctx.explorer_mod_active.store(mod_active, Ordering::Relaxed);
-                    // Если explorer.exe перезапустился вручную, переустанавливаем модуль.
-                    if win_on && prev_mod_active && !mod_active {
-                        let hook_hv = ctx.hook_hwnd.load(Ordering::Relaxed);
-                        if hook_hv != 0 {
-                            let _ = PostMessageW(
-                                HWND(hook_hv as *mut _),
-                                WM_RECONFIGURE,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
-                    }
-
-                    // На старте и каждые ~3с обновляем кэш CoreWindow на случай перезапуска Start/Search.
-                    if tick % 10 == 0
-                        || (any_hook
-                            && (ctx.start_hwnd.load(Ordering::Relaxed) == 0
-                                || ctx.search_hwnd.load(Ordering::Relaxed) == 0))
-                    {
-                        let _guard = ctx.visibility_lock.lock();
-                        refresh_shell_core_windows(ctx);
-                    }
-
-                    // Удерживаем StartMenuExperienceHost/SearchHost скрытыми только в fallback-режиме
-                    // (когда нативный explorer-модуль ещё не активен).
-                    sync_start_menu_visibility(ctx);
 
                     // Клик обрабатывается до того, как панель задач отметит Пуск нажатым.
                     if start_btn_on {
@@ -952,7 +636,6 @@ impl HotkeyService {
                         }
                     }
 
-                    tick = tick.wrapping_add(1);
                     thread::sleep(Duration::from_millis(300));
                 }
             })?;
@@ -1013,15 +696,6 @@ impl HotkeyService {
                     0,
                     WINEVENT_OUTOFCONTEXT,
                 );
-                let uncloak_hook = SetWinEventHook(
-                    EVENT_OBJECT_UNCLOAKED,
-                    EVENT_OBJECT_UNCLOAKED,
-                    None,
-                    Some(win_event_proc),
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT,
-                );
 
                 let mut active_kb_hook: Option<HHOOK> = None;
                 let mut active_mouse_hook: Option<HHOOK> = None;
@@ -1033,14 +707,6 @@ impl HotkeyService {
                     &mut active_kb_hook,
                     &mut active_mouse_hook,
                 );
-                if win_hook_clone.load(Ordering::Relaxed) {
-                    spawn_symbol_resolve(
-                        hwnd.0 as usize,
-                        explorer_mod_hk.clone(),
-                        pending_symbols_hk.clone(),
-                        install_in_flight_hk.clone(),
-                    );
-                }
 
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -1049,75 +715,6 @@ impl HotkeyService {
                             let blocked = guard::is_blocked(&general_cfg.read()).is_some();
                             if !blocked {
                                 on_trigger(LauncherTrigger::Shortcut);
-                            }
-                        }
-                        WM_EXPLORER_START_TOGGLE => {
-                            if let Some(ctx) = HOOK_CTX.get() {
-                                let now = now_ms();
-                                let prev = ctx.last_explorer_toggle_ms.swap(now, Ordering::Relaxed);
-                                if prev > 0 && now.saturating_sub(prev) < 60 {
-                                    continue;
-                                }
-                                let blocked = ctx.game_blocked.load(Ordering::Relaxed);
-                                if !blocked {
-                                    on_trigger(LauncherTrigger::Start);
-                                }
-                            }
-                        }
-                        WM_EXPLORER_MOD_INSTALL => {
-                            // Устанавливаем WH_GETMESSAGE на долгоживущем потоке win-shell-hotkey,
-                            // т.к. Windows снимает WH_GETMESSAGE сразу при завершении потока-установщика!
-                            let sym = pending_symbols_hk.lock().take();
-                            let kb_on = win_hook_clone.load(Ordering::Relaxed);
-                            let shutting = HOOK_CTX
-                                .get()
-                                .map(|c| c.shutting_down.load(Ordering::Relaxed))
-                                .unwrap_or(true);
-                            if let Some(sym) = sym {
-                                if kb_on && !shutting {
-                                    let need_install = {
-                                        let mut guard = explorer_mod_hk.lock();
-                                        let alive = guard
-                                            .as_ref()
-                                            .map(|m| m.is_hooked())
-                                            .unwrap_or(false);
-                                        if !alive {
-                                            if let Some(mut stale) = guard.take() {
-                                                stale.stop();
-                                            }
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    };
-                                    if need_install {
-                                        match ExplorerModManager::install(
-                                            hwnd.0 as usize,
-                                            &sym,
-                                            kb_on,
-                                            false,
-                                        ) {
-                                            Ok(mgr) => {
-                                                *explorer_mod_hk.lock() = Some(mgr);
-                                                if let Some(ctx) = HOOK_CTX.get() {
-                                                    ctx.explorer_mod_active
-                                                        .store(true, Ordering::Relaxed);
-                                                    release_injected_win_if_needed(ctx);
-                                                    if let Some(h) = active_kb_hook.take() {
-                                                        let _ = UnhookWindowsHookEx(h);
-                                                    }
-                                                    sync_start_menu_visibility(ctx);
-                                                    log::info!("Клавиша Win обрабатывается модулем Explorer");
-                                                }
-                                            }
-                                            Err(err) => {
-                                                log::warn!(
-                                                    "Не удалось активировать explorer-модуль: {err}"
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                         WM_WIN_TAP | WM_START_BTN_CLICK => {
@@ -1136,36 +733,21 @@ impl HotkeyService {
                             let combo = combo_clone.read().clone();
                             let kb_on = win_hook_clone.load(Ordering::Relaxed);
                             let mouse_on = start_btn_clone.load(Ordering::Relaxed);
-                            let mut mod_active = false;
-                            if let Some(mgr) = explorer_mod_hk.lock().as_ref() {
-                                mgr.set_flags(kb_on, false);
-                                mod_active = mgr.is_hooked();
-                            }
-                            if kb_on && !mod_active {
-                                spawn_symbol_resolve(
-                                    hwnd.0 as usize,
-                                    explorer_mod_hk.clone(),
-                                    pending_symbols_hk.clone(),
-                                    install_in_flight_hk.clone(),
-                                );
-                            }
                             if let Some(ctx) = HOOK_CTX.get() {
                                 ctx.win_hook_enabled.store(kb_on, Ordering::Relaxed);
-                                ctx.start_btn_hook_enabled.store(mouse_on, Ordering::Relaxed);
-                                ctx.explorer_mod_active.store(mod_active, Ordering::Relaxed);
-                                if !kb_on || mod_active {
+                                ctx.start_btn_hook_enabled
+                                    .store(mouse_on, Ordering::Relaxed);
+                                if !kb_on {
                                     release_injected_win_if_needed(ctx);
                                 }
                                 if !mouse_on {
                                     ctx.start_btn_swallowed.store(false, Ordering::Relaxed);
                                 }
-                                sync_start_menu_visibility(ctx);
                             }
-                            // Если нативный explorer-модуль активен, LL-хуки не ставим.
                             apply_config(
                                 hwnd,
                                 &combo,
-                                kb_on && !mod_active,
+                                kb_on,
                                 mouse_on,
                                 &mut active_kb_hook,
                                 &mut active_mouse_hook,
@@ -1186,19 +768,12 @@ impl HotkeyService {
                 if let Some(h) = active_mouse_hook.take() {
                     let _ = UnhookWindowsHookEx(h);
                 }
-                if let Some(mut mgr) = explorer_mod_hk.lock().take() {
-                    mgr.stop();
-                }
                 if !fg_hook.0.is_null() {
                     let _ = UnhookWinEvent(fg_hook);
-                }
-                if !uncloak_hook.0.is_null() {
-                    let _ = UnhookWinEvent(uncloak_hook);
                 }
                 if let Some(ctx) = HOOK_CTX.get() {
                     release_injected_win_if_needed(ctx);
                 }
-                restore_start_menu_if_suppressed();
             })?;
 
         let hwnd = rx.recv().unwrap_or(0);
@@ -1207,24 +782,17 @@ impl HotkeyService {
             desired_combo,
             desired_win_hook,
             desired_start_btn_hook,
-            explorer_mod,
             stopped: AtomicBool::new(false),
             thread_handle: Mutex::new(Some(handle)),
         })
     }
 
     pub fn status_summary(&self) -> String {
-        if let Some(m) = self.explorer_mod.try_lock() {
-            if let Some(mgr) = m.as_ref() {
-                return format!(
-                    "explorer_hook={} hits={} err={}",
-                    mgr.status(),
-                    mgr.hit_count(),
-                    mgr.last_error()
-                );
-            }
-        }
-        "explorer_hook=off".into()
+        format!(
+            "explorer_hook=off win_key={} start_button={}",
+            self.desired_win_hook.load(Ordering::Relaxed),
+            self.desired_start_btn_hook.load(Ordering::Relaxed),
+        )
     }
 
     pub fn update(&self, combo: &str, intercept_win_key: bool, intercept_start_button: bool) {
@@ -1255,12 +823,6 @@ impl HotkeyService {
                 release_injected_win_if_needed(ctx);
             }
         }
-        // Гарантируем остановку explorer-модуля и восстановление окон до app.exit(0).
-        if let Some(mut mgr) = self.explorer_mod.lock().take() {
-            mgr.stop();
-        }
-        restore_start_menu_if_suppressed();
-
         if self.hwnd != 0 {
             unsafe {
                 let _ = PostMessageW(
@@ -1275,56 +837,6 @@ impl HotkeyService {
             let _ = handle.join();
         }
     }
-}
-
-fn spawn_symbol_resolve(
-    target_hwnd: usize,
-    slot: Arc<Mutex<Option<ExplorerModManager>>>,
-    pending_symbols: Arc<Mutex<Option<TwinuiSymbols>>>,
-    in_flight: Arc<AtomicBool>,
-) {
-    if in_flight.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let _ = thread::Builder::new()
-        .name("win-shell-symbol-resolve".into())
-        .spawn(move || {
-            let already_hooked = slot
-                .lock()
-                .as_ref()
-                .map(|m| m.is_hooked())
-                .unwrap_or(false);
-            if already_hooked {
-                in_flight.store(false, Ordering::Release);
-                return;
-            }
-            let sym: TwinuiSymbols = match resolve_twinui_symbols() {
-                Ok(s) => s,
-                Err(err) => {
-                    log::warn!("Не удалось получить символы twinui.pcshell.dll: {err}");
-                    in_flight.store(false, Ordering::Release);
-                    return;
-                }
-            };
-            if HOOK_CTX
-                .get()
-                .map(|c| c.shutting_down.load(Ordering::Relaxed))
-                .unwrap_or(true)
-            {
-                in_flight.store(false, Ordering::Release);
-                return;
-            }
-            *pending_symbols.lock() = Some(sym);
-            in_flight.store(false, Ordering::Release);
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(target_hwnd as *mut _),
-                    WM_EXPLORER_MOD_INSTALL,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-        });
 }
 
 impl Drop for HotkeyService {
@@ -1397,12 +909,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn latest_win_action_decides_whether_start_can_open() {
-        assert!(!suppress_popup_after(100, 0, 0, false));
-        assert!(!suppress_popup_after(200, 80, 150, true));
-        assert!(suppress_popup_after(200, 180, 150, false));
-        assert!(suppress_popup_after(900, 180, 150, true));
-        assert!(!suppress_popup_after(1500, 180, 150, false));
+    fn start_click_consumes_only_its_own_release() {
+        let pressed = AtomicBool::new(false);
+        assert_eq!(finish_start_click(&pressed, true), None);
+        for hit in [true, false, true] {
+            pressed.store(true, Ordering::Relaxed);
+            assert_eq!(finish_start_click(&pressed, hit), Some(hit));
+            assert_eq!(finish_start_click(&pressed, true), None);
+        }
     }
 
     #[test]

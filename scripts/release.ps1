@@ -10,7 +10,7 @@ if ((Get-Content "$KeyPath.pub" -Raw).Trim() -ne $config.plugins.updater.pubkey)
 if (!(Select-String -Quiet -Path Cargo.toml -SimpleMatch ('version = "' + $version + '"'))) {
     throw 'Versions in Cargo.toml and tauri.conf.json must match.'
 }
-cargo build --workspace --release --locked
+cargo build --release --locked -p win-shell -p win-shell-cli
 if ($LASTEXITCODE) { throw 'Build failed' }
 $env:TAURI_SIGNING_PRIVATE_KEY = (Resolve-Path $KeyPath).Path
 try {

@@ -22,8 +22,8 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SetActiveWindow, VK_LBUTTON, VK_RBUTTON,
 };
@@ -31,11 +31,11 @@ use windows::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, FindWindowW, GetClassNameW, GetCursorPos,
+    GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
     GetWindowLongW, IsWindowVisible, SetWindowLongW, GWL_EXSTYLE, GWL_STYLE,
     STYLESTRUCT, WM_NCDESTROY, WM_STYLECHANGING, WS_CAPTION, WS_EX_WINDOWEDGE,
-    SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SetForegroundWindow, SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER,
 };
 
@@ -60,6 +60,8 @@ pub struct LauncherTransition(parking_lot::Mutex<TransitionState>);
 #[derive(Default)]
 struct TransitionState {
     token: u32,
+    from_start: bool,
+    activated: bool,
     closing: bool,
     opened: bool,
     stable_samples: u8,
@@ -70,13 +72,15 @@ struct TransitionState {
 }
 
 impl LauncherTransition {
-    fn show(&self, previous: Option<ReturnWindow>) -> u32 {
+    fn show(&self, previous: Option<ReturnWindow>, from_start: bool) -> u32 {
         let mut state = self.0.lock();
         // Повторное нажатие в середине закрытия продолжает тот же сеанс.
         if !state.opened && (!state.closing || state.last_hide == "blur") {
             state.return_to = previous;
         }
         state.token = state.token.wrapping_add(1);
+        state.from_start = from_start;
+        state.activated = false;
         state.opened = true;
         state.stable_samples = 0;
         state.settling = true;
@@ -103,6 +107,31 @@ impl LauncherTransition {
     fn current(&self, id: u32) -> bool {
         let state = self.0.lock();
         state.opened && state.token == id
+    }
+
+    fn mark_active(&self, id: u32) {
+        let mut state = self.0.lock();
+        if state.opened && state.token == id {
+            state.activated = true;
+        }
+    }
+
+    // После первой активации потеря фокуса может быть выбором пользователя.
+    // Отложенный запрос не должен возвращать лаунчер поверх другого приложения.
+    fn can_retry_activation(&self, id: u32) -> bool {
+        let state = self.0.lock();
+        state.opened && state.token == id && state.settling && !state.activated
+    }
+
+    fn awaiting_start_focus(&self, id: u32) -> bool {
+        let state = self.0.lock();
+        state.opened && state.token == id && state.settling
+    }
+
+    // Отказ в активации не равен потере фокуса. Таймер сам по себе
+    // не должен закрывать окно, которое ни разу не стало активным.
+    fn should_end_start_wait(&self, id: u32, clicked: bool, switched: bool) -> bool {
+        (clicked || switched) && self.awaiting_start_focus(id)
     }
 
     fn settle(&self, id: u32) -> bool {
@@ -139,11 +168,13 @@ impl LauncherTransition {
             "hidden"
         };
         format!(
-            "launcher={phase} transition={} last_hide={} settling={} focused={}",
+            "launcher={phase} transition={} last_hide={} settling={} focused={} source={} activated={}",
             state.token,
             state.last_hide,
             state.opened && state.settling,
-            launcher_has_focus()
+            launcher_has_focus(),
+            if state.from_start { "start" } else { "shortcut" },
+            state.activated
         )
     }
 
@@ -177,16 +208,57 @@ impl LauncherTransition {
 }
 
 #[test]
+fn delayed_activation_cannot_steal_focus_after_a_switch_or_close() {
+    let transition = LauncherTransition::default();
+    for from_start in [true, false] {
+        let id = transition.show(None, from_start);
+        assert!(transition.can_retry_activation(id));
+        transition.mark_active(id);
+        assert!(!transition.can_retry_activation(id));
+        let hide = transition.begin_hide("blur").unwrap();
+        assert_eq!(transition.finish(hide).unwrap().return_to, None);
+        let next = transition.show(None, from_start);
+        assert!(!transition.can_retry_activation(id));
+        assert!(transition.settle(next));
+        assert!(!transition.can_retry_activation(next));
+    }
+}
+
+#[test]
+fn start_without_activation_survives_timeout_but_respects_user_switches() {
+    let transition = LauncherTransition::default();
+    let id = transition.show(None, true);
+    for _ in 0..60 {
+        assert!(!transition.observe_focus(id, false));
+        assert!(!transition.should_end_start_wait(id, false, false));
+        assert!(transition.queue_blur().is_none());
+    }
+    assert!(transition.should_end_start_wait(id, true, false));
+    assert!(transition.should_end_start_wait(id, false, true));
+    transition.mark_active(id);
+    assert!(!transition.observe_focus(id, true));
+    assert!(!transition.observe_focus(id, false));
+    assert!(!transition.should_end_start_wait(id, false, false));
+    transition.begin_hide("toggle").unwrap();
+    let next = transition.show(None, true);
+    transition.mark_active(id);
+    assert!(!transition.0.lock().activated);
+    assert!(!transition.awaiting_start_focus(id));
+    assert!(transition.settle(next));
+    assert!(!transition.awaiting_start_focus(next));
+}
+
+#[test]
 fn start_waits_for_stable_focus_instead_of_closing_on_failed_activation() {
     let transition = LauncherTransition::default();
-    let id = transition.show(None);
+    let id = transition.show(None, true);
     for focused in [false, true, false, false, true] {
         assert!(!transition.observe_focus(id, focused));
         assert!(transition.queue_blur().is_none());
     }
     assert!(transition.observe_focus(id, true));
     assert_eq!(transition.queue_blur(), Some(id));
-    let next = transition.show(None);
+    let next = transition.show(None, true);
     assert!(!transition.observe_focus(id, true));
     assert!(!transition.observe_focus(next, true));
     assert!(transition.queue_blur().is_none());
@@ -195,13 +267,13 @@ fn start_waits_for_stable_focus_instead_of_closing_on_failed_activation() {
 #[test]
 fn blur_is_coalesced_and_scoped_to_one_opening() {
     let transition = LauncherTransition::default();
-    let first = transition.show(None);
+    let first = transition.show(None, false);
     assert!(transition.queue_blur().is_none());
     assert!(transition.settle(first));
     assert_eq!(transition.queue_blur(), Some(first));
     assert!(transition.queue_blur().is_none());
     transition.begin_hide("toggle").unwrap();
-    let second = transition.show(None);
+    let second = transition.show(None, false);
     assert!(!transition.settle(first));
     assert!(transition.settle(second));
     assert_eq!(transition.queue_blur(), Some(second));
@@ -214,10 +286,10 @@ fn reopening_cancels_pending_hide_and_ignores_stale_completions() {
     let transition = LauncherTransition::default();
     let original = ReturnWindow { handle: 10, pid: 100 };
     let other = ReturnWindow { handle: 20, pid: 200 };
-    let opening = transition.show(Some(original));
+    let opening = transition.show(Some(original), true);
     let first = transition.begin_hide("toggle").unwrap();
     assert!(transition.begin_hide("blur").is_none());
-    assert_ne!(transition.show(Some(other)), opening);
+    assert_ne!(transition.show(Some(other), true), opening);
     assert!(!transition.is_closing());
     let second = transition.begin_hide("toggle").unwrap();
     assert_eq!(transition.finish(first), None);
@@ -225,10 +297,10 @@ fn reopening_cancels_pending_hide_and_ignores_stale_completions() {
     assert_eq!(transition.finish(second).unwrap().return_to, Some(original));
     assert_eq!(transition.finish(second), None);
     assert!(transition.begin_hide("blur").is_none());
-    transition.show(Some(other));
+    transition.show(Some(other), true);
     let third = transition.begin_hide("toggle").unwrap();
     assert_eq!(transition.finish(third).unwrap().return_to, Some(other));
-    transition.show(Some(original));
+    transition.show(Some(original), true);
     let blur = transition.begin_hide("blur").unwrap();
     assert_eq!(transition.finish(blur).unwrap().return_to, None);
 }
@@ -238,9 +310,9 @@ fn reopening_after_switching_apps_keeps_the_new_window() {
     let transition = LauncherTransition::default();
     let original = ReturnWindow { handle: 10, pid: 100 };
     let other = ReturnWindow { handle: 20, pid: 200 };
-    transition.show(Some(original));
+    transition.show(Some(original), true);
     let blur = transition.begin_hide("blur").unwrap();
-    transition.show(Some(other));
+    transition.show(Some(other), true);
     assert_eq!(transition.finish(blur), None);
     let hide = transition.begin_hide("toggle").unwrap();
     assert_eq!(transition.finish(hide).unwrap().return_to, Some(other));
@@ -304,21 +376,17 @@ impl ReturnWindow {
             if pid != self.pid || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                 return;
             }
-            let fg = GetForegroundWindow();
-            let handle = fg.0 as usize;
-            if handle == 0
-                || win_shell_core::hotkey::is_same_root_window(handle, launcher)
-                || win_shell_core::hotkey::is_shell_start_window(handle)
-                || is_taskbar(fg)
-            {
+            // Даже короткий переход через панель задач или пустой foreground
+            // может быть переключением приложений. Возвращаем только свой фокус.
+            if win_shell_core::hotkey::is_same_root_window(GetForegroundWindow().0 as usize, launcher) {
                 let _ = SetForegroundWindow(hwnd);
             }
         }
     }
 }
 
-// WebviewWindow::set_focus активирует HWND, а Webview::set_focus передаёт
-// клавиатуру контроллеру WebView2 через MoveFocus независимо от класса окна.
+// Только Webview::set_focus (MoveFocus). WebviewWindow::set_focus при отказе
+// Windows может эмулировать Alt, что срабатывает на глобальных хоткеях.
 fn focus_search(win: &WebviewWindow) {
     if let Err(err) = win.as_ref().set_focus() {
         log::warn!("Не удалось передать фокус WebView2: {err}");
@@ -326,9 +394,42 @@ fn focus_search(win: &WebviewWindow) {
     let _ = win.emit("launcher-focus", ());
 }
 
-fn activate_launcher(app: &AppHandle, hwnd: HWND) -> bool {
-    if !launcher_has_focus() && !unsafe { force_foreground(hwnd) } {
+// Одиночная Win, в отличие от RegisterHotKey, не всегда даёт процессу
+// право активации. Только при первом показе и только пока исходное окно
+// осталось активным. Отсоединяемся до передачи фокуса WebView и анимации.
+fn activate_on_start(hwnd: HWND, previous: usize) {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || fg.0 as usize != previous || mouse_pressed() {
+            return;
+        }
+        let current = GetCurrentThreadId();
+        let other = GetWindowThreadProcessId(fg, None);
+        if other == 0 || other == current || !AttachThreadInput(current, other, true).as_bool() {
+            return;
+        }
+        if GetForegroundWindow() == fg {
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetActiveWindow(hwnd);
+        }
+        if !AttachThreadInput(current, other, false).as_bool() {
+            log::warn!("Не удалось разъединить очереди ввода после открытия лаунчера");
+        }
+    }
+}
+
+fn activate_launcher(app: &AppHandle, hwnd: HWND, start: Option<usize>) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindowVisible(hwnd).as_bool() } {
         return false;
+    }
+    if !launcher_has_focus() {
+        unsafe { let _ = SetForegroundWindow(hwnd); }
+        if let Some(previous) = start.filter(|_| !launcher_has_focus()) {
+            activate_on_start(hwnd, previous);
+        }
+        if !launcher_has_focus() {
+            return false;
+        }
     }
     if let Some(win) = app.get_webview_window("launcher") {
         focus_search(&win);
@@ -348,50 +449,6 @@ pub fn launcher_input_ready(app: AppHandle, token: Option<u32>) {
             focus_search(&win);
         }
     }
-}
-
-/// Запрашивает активацию и сверяет фактическое окно на переднем плане.
-pub unsafe fn force_foreground(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() {
-        return false;
-    }
-    let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-    if SetForegroundWindow(hwnd).as_bool()
-        && win_shell_core::hotkey::is_same_root_window(
-            GetForegroundWindow().0 as usize,
-            hwnd.0 as usize,
-        )
-    {
-        let _ = SetActiveWindow(hwnd);
-        return true;
-    }
-    let fg = GetForegroundWindow();
-    let cur_thread = GetCurrentThreadId();
-    let mut target_thread = if !fg.0.is_null() {
-        GetWindowThreadProcessId(fg, None)
-    } else {
-        0
-    };
-    if target_thread == 0 {
-        let tray_cls: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
-        if let Ok(tray) = FindWindowW(windows::core::PCWSTR(tray_cls.as_ptr()), None) {
-            if !tray.0.is_null() {
-                target_thread = GetWindowThreadProcessId(tray, None);
-            }
-        }
-    }
-    let attached = if target_thread != 0 && target_thread != cur_thread {
-        AttachThreadInput(cur_thread, target_thread, true).as_bool()
-    } else {
-        false
-    };
-    let _ = BringWindowToTop(hwnd);
-    let _ = SetForegroundWindow(hwnd);
-    let _ = SetActiveWindow(hwnd);
-    if attached {
-        let _ = AttachThreadInput(cur_thread, target_thread, false);
-    }
-    win_shell_core::hotkey::is_same_root_window(GetForegroundWindow().0 as usize, hwnd.0 as usize)
 }
 
 /// Позиционирует окно лаунчера с учётом DPI, выбранного монитора и положения панели задач.
@@ -422,7 +479,7 @@ fn show_launcher(app: &AppHandle, state: &SharedState, from_start: bool) {
     let frost = is_frost(theme);
     let cfg = config.window.clone();
     drop(config);
-    let opening = state.transition.show(previous);
+    let opening = state.transition.show(previous, from_start);
     apply_launcher_geometry(&win, &cfg, fullscreen);
     let radius = if frost { crate::shadow::FROST_RADIUS } else { 8 };
 
@@ -437,7 +494,9 @@ fn show_launcher(app: &AppHandle, state: &SharedState, from_start: bool) {
     let _ = win.show();
     if our_hwnd != 0 {
         let hwnd = HWND(our_hwnd as *mut _);
-        activate_launcher(app, hwnd);
+        if activate_launcher(app, hwnd, from_start.then_some(prev_fg)) {
+            state.transition.mark_active(opening);
+        }
         state.shadow.show(hwnd, if fullscreen { 0 } else { cfg.shadow_strength }, radius);
     }
     state.events.emit(ShellEvent::LauncherShow);
@@ -467,12 +526,11 @@ fn show_launcher(app: &AppHandle, state: &SharedState, from_start: bool) {
                 let hwnd = HWND(our_hwnd as *mut _);
                 let fg = unsafe { GetForegroundWindow().0 as usize };
                 let ours = win_shell_core::hotkey::is_same_root_window(fg, our_hwnd);
-                if !ours
-                    && (fg == 0
-                        || fg == prev_fg
-                        || win_shell_core::hotkey::is_shell_start_window(fg))
-                {
-                    activate_launcher(&h, hwnd);
+                let retry = !ours && state.transition.can_retry_activation(opening) && !mouse_pressed() && (fg == 0
+                    || fg == prev_fg
+                    || win_shell_core::hotkey::is_shell_start_window(fg));
+                if ours || (retry && activate_launcher(&h, hwnd, None)) {
+                    state.transition.mark_active(opening);
                 }
                 if final_check && state.transition.settle(opening) {
                     check_launcher_focus(&h);
@@ -480,6 +538,12 @@ fn show_launcher(app: &AppHandle, state: &SharedState, from_start: bool) {
             });
         }
     });
+}
+
+fn start_target_unchanged(fg: HWND, previous: usize) -> bool {
+    let current = fg.0 as usize;
+    current == 0 || current == previous || is_taskbar(fg)
+        || win_shell_core::hotkey::is_shell_start_window(current)
 }
 
 // При Win Windows может ещё держать фокус на панели задач, даже когда
@@ -492,18 +556,20 @@ fn wait_for_start_focus(app: &AppHandle, opening: u32, hwnd: usize, prev_fg: usi
         let mut retries = [45, 130, 280, 500].into_iter().peekable();
         let mut mouse_down = mouse_pressed();
         let mut was_focused = false;
-        while shared.transition.current(opening) {
+        while shared.transition.awaiting_start_focus(opening) {
             let delay = Duration::from_millis(if elapsed.as_millis() < 600 { 20 } else { 40 });
             std::thread::sleep(delay);
             elapsed += delay;
             let down = mouse_pressed();
             let clicked = down && !mouse_down;
             mouse_down = down;
-            if !shared.transition.current(opening) {
+            if !shared.transition.awaiting_start_focus(opening) {
                 break;
             }
-            let focused = launcher_has_focus();
+            let fg = unsafe { GetForegroundWindow() };
+            let focused = win_shell_core::hotkey::is_same_root_window(fg.0 as usize, hwnd);
             if focused && !was_focused {
+                shared.transition.mark_active(opening);
                 let h = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
                     if h.state::<Arc<SharedState>>().transition.current(opening)
@@ -515,8 +581,9 @@ fn wait_for_start_focus(app: &AppHandle, opening: u32, hwnd: usize, prev_fg: usi
                     }
                 });
             }
+            let switched = !focused && (was_focused || !start_target_unchanged(fg, prev_fg));
             was_focused = focused;
-            if (clicked || elapsed >= Duration::from_secs(1)) && !focused {
+            if !focused && shared.transition.should_end_start_wait(opening, clicked, switched) {
                 let h = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
                     let state = h.state::<Arc<SharedState>>();
@@ -537,16 +604,15 @@ fn wait_for_start_focus(app: &AppHandle, opening: u32, hwnd: usize, prev_fg: usi
                 let h = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
                     let state = h.state::<Arc<SharedState>>();
-                    if !state.transition.current(opening) || launcher_has_focus() || mouse_pressed()
+                    if !state.transition.can_retry_activation(opening) || launcher_has_focus() || mouse_pressed()
                     {
                         return;
                     }
                     let fg = unsafe { GetForegroundWindow() };
-                    let current = fg.0 as usize;
-                    if current == 0 || current == prev_fg || is_taskbar(fg)
-                        || win_shell_core::hotkey::is_shell_start_window(current)
-                    {
-                        activate_launcher(&h, HWND(hwnd as *mut _));
+                    if start_target_unchanged(fg, prev_fg) {
+                        if activate_launcher(&h, HWND(hwnd as *mut _), None) {
+                            state.transition.mark_active(opening);
+                        }
                     } else if state.transition.settle(opening) {
                         check_launcher_focus(&h);
                     }
@@ -587,14 +653,6 @@ pub fn check_launcher_focus(app: &AppHandle) {
             let fg = unsafe { GetForegroundWindow().0 as usize };
             if fg == 0 {
                 return;
-            }
-            if win_shell_core::hotkey::should_suppress_start_popup()
-                && win_shell_core::hotkey::is_shell_start_window(fg)
-            {
-                let hwnd = HWND(win_shell_core::hotkey::get_launcher_hwnd() as *mut _);
-                if activate_launcher(&h, hwnd) {
-                    return;
-                }
             }
             request_hide(&h, "blur");
         });
@@ -640,6 +698,15 @@ fn request_hide(app: &AppHandle, reason: &'static str) {
     });
 }
 
+// HWND_TOPMOST нужен только при показе. Скрытые окна не должны оставаться
+// в верхней группе окон, в том числе при переключении в полноэкранный режим.
+pub(crate) fn clear_topmost(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+    }
+}
+
 pub fn finish_launcher_hide(app: &AppHandle, token: u32) {
     let state = app.state::<Arc<SharedState>>();
     let Some(session) = state.transition.finish(token) else {
@@ -656,6 +723,9 @@ pub fn finish_launcher_hide(app: &AppHandle, token: u32) {
         previous.restore(hwnd.0 as usize);
     }
     let _ = win.hide();
+    if let Ok(hwnd) = win.hwnd() {
+        clear_topmost(HWND(hwnd.0));
+    }
     let _ = win.emit("launcher-hidden", token);
     state.events.emit(ShellEvent::LauncherHide);
 }
@@ -680,7 +750,11 @@ pub fn open_settings_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.unminimize();
         let _ = win.show();
-        let _ = win.set_focus();
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                let _ = SetForegroundWindow(HWND(hwnd.0));
+            }
+        }
     }
 }
 

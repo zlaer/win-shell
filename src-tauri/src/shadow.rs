@@ -10,7 +10,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetWindowRect, IsWindowVisible, SetWindowPos, ShowWindow,
     UpdateLayeredWindow, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 // Соответствует corner-shape: superellipse(log2(3)) в launcher.css.
@@ -77,10 +77,11 @@ impl Layer {
     }
 
     fn hide(&self) {
-        if self.hwnd != 0 {
+        if self.hwnd != 0 && unsafe { IsWindowVisible(self.handle()).as_bool() } {
             unsafe {
                 let _ = ShowWindow(self.handle(), SW_HIDE);
             }
+            crate::windowing::clear_topmost(self.handle());
         }
     }
 
@@ -100,8 +101,7 @@ impl Layer {
                 WS_EX_LAYERED
                     | WS_EX_NOACTIVATE
                     | WS_EX_TRANSPARENT
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_TOPMOST,
+                    | WS_EX_TOOLWINDOW,
                 w!("STATIC"),
                 None,
                 WS_POPUP,

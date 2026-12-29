@@ -10,9 +10,10 @@ use windows::Win32::Storage::FileSystem::{
     OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_READMODE_MESSAGE,
     PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
+use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 pub fn pipe_name() -> String {
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "default".into());
@@ -41,6 +42,14 @@ pub fn send_command(command: &str) -> Result<String> {
             None,
         )?;
 
+        // Только инициатор открытия может передать своё право на активацию.
+        // Не выдаём его всем процессам и не трогаем фоновые запросы status.
+        if matches!(command, "show" | "toggle" | "settings") {
+            let mut pid = 0;
+            if GetNamedPipeServerProcessId(handle, &mut pid).is_ok() && pid != 0 && pid != u32::MAX {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+        }
         let payload = command.as_bytes();
         let mut written = 0u32;
         let write_res = WriteFile(handle, Some(payload), Some(&mut written), None);

@@ -264,26 +264,24 @@
                 <input type="text" id="opt-hotkey" placeholder="Alt+Space" />
               </div>
 
-              <label class="check-row" data-search="перехват клавиши win explorer twinui пуск">
+              <label class="check-row" data-search="перехват клавиши win пуск">
                 <input type="checkbox" id="opt-win-hook" />
                 <span class="check-box"></span>
                 <span class="check-text">
                   <span class="check-label">Перехватывать одиночную клавишу Win</span>
                   <span class="check-sub">
-                    <span class="tag-warn">explorer-mod</span>
-                    Перехватывает ShowStartView в twinui.pcshell.dll (fallback: WH_KEYBOARD_LL). Win+E/D/S/Tab работают нативно.
+                    Лаунчер открывается при отпускании Win. Сочетания Win + E, Win + D и Win + Tab остаются доступны.
                   </span>
                 </span>
               </label>
 
-              <label class="check-row" data-search="перехват клика кнопка пуск панель задач explorer twinui">
+              <label class="check-row" data-search="перехват клика кнопка пуск панель задач">
                 <input type="checkbox" id="opt-start-btn-hook" />
                 <span class="check-box"></span>
                 <span class="check-text">
                   <span class="check-label">Перехватывать клик по кнопке Пуск</span>
                   <span class="check-sub">
-                    <span class="tag-warn">explorer-mod</span>
-                    ЛКМ открывает win-shell, ПКМ-меню Win+X сохраняется. При выходе DLL чисто выгружается из explorer.exe.
+                    Левый клик открывает лаунчер, правый — системное меню Win + X.
                   </span>
                 </span>
               </label>

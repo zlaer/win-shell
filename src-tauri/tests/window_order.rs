@@ -44,6 +44,8 @@ fn fixture(offset: i32) -> windows::core::Result<HWND> {
             w!("STATIC"),
             if offset == 60 {
                 w!("win-shell · focus test · front")
+            } else if offset == 30 {
+                w!("win-shell · focus test · target")
             } else {
                 w!("win-shell · focus test")
             },
@@ -101,6 +103,27 @@ fn repeated_toggles_preserve_window_order() -> anyhow::Result<()> {
     assert_eq!(baseline.len(), 3);
     assert_eq!(baseline[0], 2);
 
+    // A hidden launcher must leave normal activation and stacking in sync,
+    // including switches away from a maximized window on a different thread.
+    unsafe {
+        let _ = ShowWindow(top, SW_MAXIMIZE);
+    }
+    pump(350);
+    for next in [baseline[2], baseline[1], 2] {
+        unsafe {
+            assert!(SetForegroundWindow(windows[next]).as_bool());
+        }
+        pump(420);
+        assert_eq!(unsafe { GetForegroundWindow() }, windows[next]);
+        assert_eq!(order(&windows)[0], next, "active fixture is covered");
+        assert!(send_command("status")?.contains("launcher=hidden"));
+    }
+    unsafe {
+        let _ = ShowWindow(top, SW_RESTORE);
+    }
+    pump(250);
+    assert_eq!(order(&windows), baseline);
+
     for (count, delay) in [(6, 90), (2, 450), (12, 75), (8, 200), (16, 40)] {
         for i in 0..count {
             assert_eq!(send_command("toggle")?, "ok");
@@ -141,6 +164,23 @@ fn repeated_toggles_preserve_window_order() -> anyhow::Result<()> {
         );
         assert_eq!(order(&windows), baseline, "{count} toggles, {delay} ms");
     }
+    // Let the desktop select a different window. A background test process
+    // cannot reproduce a taskbar click with SetForegroundWindow.
+    assert_eq!(send_command("show")?, "ok");
+    pump(550);
+    assert!(send_command("status")?.contains(" focused=true"));
+    eprintln!("Select the target test window while the launcher is open.");
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while unsafe { GetForegroundWindow() } != middle && Instant::now() < deadline {
+        pump(10);
+    }
+    assert_eq!(unsafe { GetForegroundWindow() }, middle, "target not selected");
+    // Race a close request against the pending blur notification.
+    assert_eq!(send_command("hide")?, "ok");
+    pump(750);
+    assert!(send_command("status")?.contains("launcher=hidden"));
+    assert_eq!(unsafe { GetForegroundWindow() }, middle);
+    assert_eq!(order(&windows)[0], 1);
     unsafe {
         DestroyWindow(top)?;
     }
