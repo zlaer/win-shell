@@ -110,10 +110,10 @@ impl Default for GeneralConfig {
 #[serde(default)]
 pub struct HotkeyConfig {
     pub combo: String,
-    /// Перехват одиночной клавиши Win через explorer-mod с резервным WH_KEYBOARD_LL.
+    /// Обработка одиночной клавиши Win отдельным процессом.
     /// По умолчанию выключен ради максимальной совместимости с античитами.
     pub intercept_win_key: bool,
-    /// Перехват клика ЛКМ по кнопке Пуск через explorer-mod с резервным WH_MOUSE_LL.
+    /// Независимая обработка клика по кнопке «Пуск».
     pub intercept_start_button: bool,
 }
 
@@ -282,7 +282,10 @@ impl PinnedList {
             std::fs::create_dir_all(parent)?;
         }
         let raw = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, raw)?;
+        // При ошибке записи сохраняем предыдущий порядок на диске.
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, raw)?;
+        std::fs::rename(tmp, path)?;
         Ok(())
     }
 
@@ -312,6 +315,18 @@ impl PinnedList {
         };
         let item = self.ids.remove(from_idx);
         self.ids.insert(to_idx, item);
+    }
+
+    pub fn move_and_save(&mut self, from: &str, to: &str, path: &Path) -> Result<()> {
+        anyhow::ensure!(self.contains(from) && self.contains(to), "Список закреплений изменился");
+        if from == to {
+            return Ok(());
+        }
+        let mut next = self.clone();
+        next.move_item(from, to);
+        next.save(path)?;
+        *self = next;
+        Ok(())
     }
 }
 
@@ -565,6 +580,23 @@ mod tests {
         assert!(loaded.general.show_power_buttons);
         assert_eq!(loaded.general.display_mode, DisplayMode::Pinned);
         assert_eq!(loaded.general.pinned_layout, PinnedLayout::List);
+    }
+
+    #[test]
+    fn pin_order_survives_reload_in_both_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pinned.json");
+        let mut pins = PinnedList::default();
+        for id in ["a", "missing", "b", "c"] { pins.toggle(id); }
+        pins.save(&path).unwrap();
+        pins.move_and_save("a", "c", &path).unwrap();
+        let mut loaded = PinnedList::load(&path);
+        assert_eq!(loaded.ids, ["missing", "b", "c", "a"]);
+        loaded.move_and_save("a", "b", &path).unwrap();
+        assert_eq!(PinnedList::load(&path).ids, ["missing", "a", "b", "c"]);
+        assert!(loaded.move_and_save("b", "unknown", &path).is_err());
+        assert!(loaded.move_and_save("c", "a", &path.join("bad")).is_err());
+        assert_eq!(loaded.ids, PinnedList::load(&path).ids);
     }
 
     #[test]

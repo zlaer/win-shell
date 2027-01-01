@@ -259,11 +259,30 @@
             <div class="group-card">
               <div class="group-title">Вызов меню</div>
 
-              <div class="field-row" data-search="комбинация хоткей alt space registerhotkey">
-                <span class="field-label">Комбинация:</span>
-                <input type="text" id="opt-hotkey" placeholder="Alt+Space" />
+              <div class="field-row" data-search="режим стандартный замена пуска">
+                <label class="field-label" for="opt-input-mode">Режим вызова</label>
+                <select id="opt-input-mode">
+                  <option value="shortcut">Стандартный</option>
+                  <option value="start">Замена «Пуска»</option>
+                </select>
+              </div>
+              <div class="field-row shortcut-row" data-search="комбинация бинд хоткей запись alt space registerhotkey">
+                <div>
+                  <span class="field-label" id="shortcut-label">Горячая клавиша</span>
+                  <div class="hint-inline" id="shortcut-hint">Нажмите для записи · до 3 клавиш</div>
+                </div>
+                <button type="button" id="opt-hotkey" value="Alt+Space" aria-pressed="false"
+                        aria-labelledby="shortcut-label shortcut-keys" aria-describedby="shortcut-hint shortcut-error">
+                  <span id="shortcut-keys"></span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                       stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m15 5 4 4M4 20l5-1L21 7a2.83 2.83 0 0 0-4-4L5 15z"/>
+                  </svg>
+                </button>
+                <span id="shortcut-error" role="alert" hidden></span>
               </div>
 
+              <div id="start-options" hidden>
               <label class="check-row" data-search="перехват клавиши win пуск">
                 <input type="checkbox" id="opt-win-hook" />
                 <span class="check-box"></span>
@@ -285,6 +304,15 @@
                   </span>
                 </span>
               </label>
+              </div>
+              <div class="input-health" data-search="диагностика перезапустить обработчик пуск конфликт клавиш">
+                <div class="input-health-head">
+                  <span id="input-state" role="status">Проверка обработчика…</span>
+                  <button type="button" class="btn-secondary" id="restart-input">Перезапустить</button>
+                </div>
+                <div id="input-summary"></div>
+                <div id="input-detail" hidden></div>
+              </div>
             </div>
 
             <div class="group-card">
@@ -409,6 +437,7 @@
       <div id="release-notes"></div>
     </dialog>
     <script src="motion.js"></script>
+    <script src="shortcut.js"></script>
     <script src="settings.js"></script>
   </body>
 </html>

@@ -150,6 +150,25 @@ body[data-backdrop="mica"] .footer {
 }
 
 /* Сетка закреплённых программ */
+.moving-pin, .moving-pin * { cursor: grabbing !important; }
+.moving-pin #pinned-grid { overflow-anchor: none; }
+.moving-pin #pinned-grid > .pin-slot {
+  outline: 2px dashed var(--accent);
+  outline-offset: -3px;
+  background: var(--accent-soft);
+  border-radius: var(--radius-item);
+}
+.moving-pin .pin-slot > * { opacity: .14; }
+body > .pin-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1000;
+  pointer-events: none;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 6px #0005);
+}
+
 .pinned-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));

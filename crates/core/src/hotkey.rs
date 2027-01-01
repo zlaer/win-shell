@@ -1,3 +1,4 @@
+mod worker;
 use crate::config::GeneralConfig;
 use crate::guard;
 use anyhow::Result;
@@ -35,12 +36,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUIT, WM_SYSKEYDOWN,
     WM_SYSKEYUP, WNDCLASSW,
 };
+pub use worker::{run_start_worker, HotkeyService, InputStatus};
 
 const HOTKEY_ID: i32 = 1;
 const WM_RECONFIGURE: u32 = WM_APP + 10;
 const WM_SHUTDOWN_HOOK: u32 = WM_APP + 11;
 const WM_WIN_TAP: u32 = WM_APP + 12;
 const WM_START_BTN_CLICK: u32 = WM_APP + 13;
+const WM_PULSE: u32 = WM_APP + 15;
 const WM_HIDE_LAUNCHER: u32 = WM_APP + 14;
 
 // Неназначенный код отменяет системное действие одиночной Win.
@@ -60,43 +63,77 @@ pub fn parse_hotkey(combo: &str) -> Result<ParsedHotkey> {
     let mut mods = MOD_NOREPEAT.0;
     let mut vk: Option<u32> = None;
 
-    for raw_part in combo.split('+') {
-        let part = raw_part.trim().to_lowercase();
-        match part.as_str() {
-            "alt" => mods |= MOD_ALT.0,
-            "ctrl" | "control" => mods |= MOD_CONTROL.0,
-            "shift" => mods |= MOD_SHIFT.0,
-            "win" | "super" | "meta" => mods |= MOD_WIN.0,
-            "space" => vk = Some(VK_SPACE.0 as u32),
-            "tab" => vk = Some(VK_TAB.0 as u32),
-            "enter" | "return" => vk = Some(VK_RETURN.0 as u32),
-            "esc" | "escape" => vk = Some(VK_ESCAPE.0 as u32),
-            s if s.starts_with('f') && s.len() <= 3 => {
-                if let Ok(n) = s[1..].parse::<u32>() {
-                    if (1..=24).contains(&n) {
-                        vk = Some(0x70 + (n - 1));
-                    }
-                }
-            }
-            s if s.len() == 1 => {
-                let ch = s.chars().next().unwrap().to_ascii_uppercase();
-                if ch.is_ascii_alphanumeric() {
-                    vk = Some(ch as u32);
-                }
-            }
-            other => anyhow::bail!("Неизвестная клавиша в комбинации: '{other}'"),
+    for (index, raw) in combo.split('+').enumerate() {
+        anyhow::ensure!(index < 3, "Можно выбрать не более трёх клавиш");
+        let part = raw.trim().to_ascii_lowercase();
+        let modifier = match part.as_str() {
+            "alt" => MOD_ALT.0,
+            "ctrl" | "control" => MOD_CONTROL.0,
+            "shift" => MOD_SHIFT.0,
+            "win" | "super" | "meta" => MOD_WIN.0,
+            _ => 0,
+        };
+        if modifier != 0 {
+            anyhow::ensure!(mods & modifier == 0, "Модификатор указан дважды");
+            mods |= modifier;
+            continue;
         }
+        anyhow::ensure!(vk.is_none(), "Выберите одну основную клавишу");
+        vk = Some(match part.as_str() {
+            "space" => VK_SPACE.0 as u32,
+            "tab" => VK_TAB.0 as u32,
+            "enter" | "return" => VK_RETURN.0 as u32,
+            "esc" | "escape" => VK_ESCAPE.0 as u32,
+            "backspace" => 0x08,
+            "pause" => 0x13,
+            "pageup" => 0x21,
+            "pagedown" => 0x22,
+            "end" => 0x23,
+            "home" => 0x24,
+            "left" => 0x25,
+            "up" => 0x26,
+            "right" => 0x27,
+            "down" => 0x28,
+            "insert" => 0x2d,
+            "delete" => 0x2e,
+            "numpadmultiply" => 0x6a,
+            "numpadadd" => 0x6b,
+            "numpadsubtract" => 0x6d,
+            "numpaddecimal" => 0x6e,
+            "numpaddivide" => 0x6f,
+            "semicolon" => 0xba,
+            "equal" => 0xbb,
+            "comma" => 0xbc,
+            "minus" => 0xbd,
+            "period" => 0xbe,
+            "slash" => 0xbf,
+            "backquote" => 0xc0,
+            "bracketleft" => 0xdb,
+            "backslash" => 0xdc,
+            "bracketright" => 0xdd,
+            "quote" => 0xde,
+            s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
+                s.as_bytes()[0].to_ascii_uppercase() as u32
+            }
+            s if s.starts_with('f') => {
+                let n = s[1..]
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=24).contains(n))
+                    .ok_or_else(|| anyhow::anyhow!("Неизвестная клавиша {raw}"))?;
+                0x70 + n - 1
+            }
+            s if s.starts_with("numpad") && s.len() == 7 && s.as_bytes()[6].is_ascii_digit() => {
+                0x60 + u32::from(s.as_bytes()[6] - b'0')
+            }
+            _ => anyhow::bail!("Неизвестная клавиша «{raw}»"),
+        });
     }
-
-    let Some(vk) = vk else {
-        anyhow::bail!("В комбинации '{combo}' не указана основная клавиша");
-    };
-    if mods == MOD_NOREPEAT.0 {
-        anyhow::bail!(
-            "Укажите модификатор (Alt, Ctrl, Shift или Win) для безопасного RegisterHotKey"
-        );
-    }
-
+    let vk = vk.ok_or_else(|| anyhow::anyhow!("Добавьте основную клавишу"))?;
+    anyhow::ensure!(
+        mods != MOD_NOREPEAT.0 || (0x70..=0x87).contains(&vk) || vk == 0x13,
+        "Добавьте Ctrl, Alt, Shift или Win"
+    );
     Ok(ParsedHotkey {
         modifiers: mods,
         vk,
@@ -190,6 +227,10 @@ pub fn is_shell_start_window(hwnd_val: usize) -> bool {
     shell_window_kind(hwnd_val).is_some()
 }
 
+pub fn system_start_focused() -> bool {
+    shell_window_kind(unsafe { GetForegroundWindow().0 as usize }) == Some(ShellWindowKind::Start)
+}
+
 pub fn is_same_root_window(hwnd_val: usize, target_root: usize) -> bool {
     if hwnd_val == 0 || target_root == 0 {
         return false;
@@ -262,8 +303,15 @@ pub fn set_launcher_visible(visible: bool) {
 struct HookContext {
     hook_hwnd: AtomicUsize,
     game_blocked: AtomicBool,
+    shortcut: AtomicU32,
+    keyboard_registered: AtomicBool,
+    mouse_registered: AtomicBool,
+    passed_win: AtomicU32,
+    ignored_win: AtomicU32,
+    menu_errors: AtomicU32,
+    pulse: AtomicU32,
     win_hook_enabled: AtomicBool,
-    win_phys_down: AtomicBool,
+    win_state: AtomicU32,
     win_injected_down: AtomicBool,
     combo_used: AtomicBool,
     which_win_vk: AtomicU32,
@@ -272,7 +320,6 @@ struct HookContext {
     start_btn_swallowed: AtomicBool,
     start_rect_count: AtomicUsize,
     start_rects: [AtomicRect; MAX_START_RECTS],
-    last_win_down_ms: AtomicU64,
     last_shown_ms: AtomicU64,
     launcher_hwnd: AtomicUsize,
     launcher_visible: AtomicBool,
@@ -305,7 +352,11 @@ fn make_key_input(vk: u32, scan: u32, extended: bool, key_up: bool) -> INPUT {
 }
 
 unsafe fn send_keys(inputs: &[INPUT]) {
-    let _ = SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
+    if SendInput(inputs, std::mem::size_of::<INPUT>() as i32) != inputs.len() as u32 {
+        if let Some(ctx) = HOOK_CTX.get() {
+            ctx.menu_errors.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 unsafe fn cancel_start_menu() {
@@ -313,6 +364,49 @@ unsafe fn cancel_start_menu() {
         make_key_input(VK_MENU_MASK, 0, false, false),
         make_key_input(VK_MENU_MASK, 0, false, true),
     ]);
+}
+
+// Нажатие и отпускание принадлежат одному обработчику. Повтор при удержании
+// не считается новым нажатием, даже если изменилось активное окно.
+const PASSTHROUGH: u32 = 4;
+#[derive(Debug, PartialEq, Eq)]
+enum WinAction {
+    Pass,
+    Begin,
+    Hold,
+    Release,
+}
+
+fn win_step(held: u32, side: u32, down: bool, blocked: bool) -> (u32, WinAction) {
+    if held == 0 {
+        return match (down, blocked) {
+            (false, _) => (0, WinAction::Pass),
+            (true, true) => (PASSTHROUGH | side, WinAction::Pass),
+            (true, false) => (side, WinAction::Begin),
+        };
+    }
+    if !down && held & side == 0 {
+        return (held, WinAction::Pass);
+    }
+    let next = if down { held | side } else { held & !side };
+    if held & PASSTHROUGH != 0 {
+        return (if next == PASSTHROUGH { 0 } else { next }, WinAction::Pass);
+    }
+    (
+        next,
+        if next == 0 {
+            WinAction::Release
+        } else {
+            WinAction::Hold
+        },
+    )
+}
+
+fn launcher_foreground(ctx: &HookContext) -> bool {
+    is_same_root_window(
+        unsafe { GetForegroundWindow().0 as usize },
+        ctx.launcher_hwnd.load(Ordering::Relaxed),
+    )
 }
 
 unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -325,38 +419,45 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                 let is_injected =
                     kb.dwExtraInfo == WIN_SHELL_EXTRA_INFO || (kb.flags.0 & LLKHF_INJECTED.0) != 0;
 
+                if is_win
+                    && is_injected
+                    && kb.dwExtraInfo != WIN_SHELL_EXTRA_INFO
+                    && matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN)
+                {
+                    ctx.ignored_win.fetch_add(1, Ordering::Relaxed);
+                }
                 if !is_injected {
                     let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                     let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
 
-                    if is_win {
-                        if is_down {
-                            let now = now_ms();
-                            let last_down = ctx.last_win_down_ms.load(Ordering::Relaxed);
-                            let stuck = ctx.win_phys_down.load(Ordering::Relaxed)
-                                && last_down > 0
-                                && now.saturating_sub(last_down) < 10_000;
-                            if stuck {
+                    if is_win && (is_down || is_up) {
+                        let held = ctx.win_state.load(Ordering::Relaxed);
+                        let side = if kb.vkCode == VK_LWIN.0 as u32 { 1 } else { 2 };
+                        let blocked =
+                            ctx.game_blocked.load(Ordering::Relaxed) && !launcher_foreground(ctx);
+                        let (next, action) = win_step(held, side, is_down, blocked);
+                        ctx.win_state.store(next, Ordering::Relaxed);
+                        match action {
+                            WinAction::Pass => {
+                                if held == 0 && is_down {
+                                    ctx.passed_win.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                            WinAction::Hold => return LRESULT(1),
+                            WinAction::Begin => {
+                                // Ждём отпускания Win или второй клавиши сочетания.
+                                if ctx.win_injected_down.swap(false, Ordering::Relaxed) {
+                                    let prev_vk = ctx.which_win_vk.load(Ordering::Relaxed);
+                                    let prev_scan = ctx.which_win_scan.load(Ordering::Relaxed);
+                                    send_keys(&[make_key_input(prev_vk, prev_scan, true, true)]);
+                                }
+                                ctx.which_win_vk.store(kb.vkCode, Ordering::Relaxed);
+                                ctx.which_win_scan.store(kb.scanCode, Ordering::Relaxed);
+                                ctx.combo_used.store(false, Ordering::Relaxed);
+                                cancel_start_menu();
                                 return LRESULT(1);
                             }
-                            if ctx.game_blocked.load(Ordering::Relaxed) {
-                                return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
-                            }
-                            // Ждём отпускания Win или второй клавиши сочетания.
-                            if ctx.win_injected_down.swap(false, Ordering::Relaxed) {
-                                let prev_vk = ctx.which_win_vk.load(Ordering::Relaxed);
-                                let prev_scan = ctx.which_win_scan.load(Ordering::Relaxed);
-                                send_keys(&[make_key_input(prev_vk, prev_scan, true, true)]);
-                            }
-                            ctx.which_win_vk.store(kb.vkCode, Ordering::Relaxed);
-                            ctx.which_win_scan.store(kb.scanCode, Ordering::Relaxed);
-                            ctx.combo_used.store(false, Ordering::Relaxed);
-                            ctx.win_phys_down.store(true, Ordering::Relaxed);
-                            ctx.last_win_down_ms.store(now, Ordering::Relaxed);
-                            cancel_start_menu();
-                            return LRESULT(1);
-                        } else if is_up {
-                            if ctx.win_phys_down.swap(false, Ordering::Relaxed) {
+                            WinAction::Release => {
                                 let combo = ctx.combo_used.swap(false, Ordering::Relaxed);
                                 let injected = ctx.win_injected_down.swap(false, Ordering::Relaxed);
                                 let win_vk = ctx.which_win_vk.load(Ordering::Relaxed);
@@ -385,10 +486,8 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                                 }
                                 return LRESULT(1);
                             }
-                            // Если нажатие получила Windows (например, в игре), отпускание
-                            // тоже должно дойти до неё, даже если режим уже изменился.
                         }
-                    } else if is_down && ctx.win_phys_down.load(Ordering::Relaxed) {
+                    } else if is_down && matches!(ctx.win_state.load(Ordering::Relaxed), 1..=3) {
                         ctx.combo_used.store(true, Ordering::Relaxed);
                         if !ctx.win_injected_down.swap(true, Ordering::Relaxed) {
                             let win_vk = ctx.which_win_vk.load(Ordering::Relaxed);
@@ -417,7 +516,8 @@ unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
                     let x = ms.pt.x;
                     let y = ms.pt.y;
-                    let blocked = ctx.game_blocked.load(Ordering::Relaxed);
+                    let blocked =
+                        ctx.game_blocked.load(Ordering::Relaxed) && !launcher_foreground(ctx);
                     let count = ctx
                         .start_rect_count
                         .load(Ordering::Relaxed)
@@ -543,19 +643,18 @@ unsafe extern "system" fn hotkey_wnd_proc(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LauncherTrigger {
     Shortcut,
-    Start,
+    Win,
+    Button,
 }
 
-pub struct HotkeyService {
+struct Listener {
     hwnd: usize,
     desired_combo: Arc<RwLock<String>>,
-    desired_win_hook: Arc<AtomicBool>,
-    desired_start_btn_hook: Arc<AtomicBool>,
     stopped: AtomicBool,
     thread_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
-impl HotkeyService {
+impl Listener {
     pub fn start(
         initial_combo: String,
         initial_win_hook: bool,
@@ -569,8 +668,15 @@ impl HotkeyService {
         let _ = HOOK_CTX.set(HookContext {
             hook_hwnd: AtomicUsize::new(0),
             game_blocked: AtomicBool::new(false),
+            shortcut: AtomicU32::new(0),
+            keyboard_registered: AtomicBool::new(false),
+            mouse_registered: AtomicBool::new(false),
+            passed_win: AtomicU32::new(0),
+            ignored_win: AtomicU32::new(0),
+            menu_errors: AtomicU32::new(0),
+            pulse: AtomicU32::new(0),
             win_hook_enabled: AtomicBool::new(initial_win_hook),
-            win_phys_down: AtomicBool::new(false),
+            win_state: AtomicU32::new(0),
             win_injected_down: AtomicBool::new(false),
             combo_used: AtomicBool::new(false),
             which_win_vk: AtomicU32::new(VK_LWIN.0 as u32),
@@ -584,20 +690,21 @@ impl HotkeyService {
                 AtomicRect::empty(),
                 AtomicRect::empty(),
             ],
-            last_win_down_ms: AtomicU64::new(0),
             last_shown_ms: AtomicU64::new(0),
             launcher_hwnd: AtomicUsize::new(0),
             launcher_visible: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         });
 
+        let worker = initial_win_hook || initial_start_btn_hook;
         let guard_bg = general_cfg.clone();
         thread::Builder::new()
             .name("win-shell-guard-cache".into())
             .spawn(move || unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                let automation: Option<IUIAutomation> =
-                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+                let automation: Option<IUIAutomation> = initial_start_btn_hook
+                    .then(|| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok())
+                    .flatten();
 
                 loop {
                     let Some(ctx) = HOOK_CTX.get() else {
@@ -610,7 +717,9 @@ impl HotkeyService {
                     let win_on = ctx.win_hook_enabled.load(Ordering::Relaxed);
                     let start_btn_on = ctx.start_btn_hook_enabled.load(Ordering::Relaxed);
                     let any_hook = win_on || start_btn_on;
-                    let blocked = any_hook && guard::is_blocked(&guard_bg.read()).is_some();
+                    let blocked = any_hook
+                        && !launcher_foreground(ctx)
+                        && guard::is_blocked(&guard_bg.read()).is_some();
                     ctx.game_blocked.store(blocked, Ordering::Relaxed);
 
                     // Клик обрабатывается до того, как панель задач отметит Пуск нажатым.
@@ -623,7 +732,8 @@ impl HotkeyService {
                     // Страховка от зависания неактивного окна: если лаунчер остался видимым,
                     // а фокус уже у другого окна (и прошло окно открытия), скрываем его.
                     let launcher_hv = ctx.launcher_hwnd.load(Ordering::Relaxed);
-                    if launcher_hv != 0
+                    if !worker
+                        && launcher_hv != 0
                         && !is_within_show_grace(250)
                         && IsWindowVisible(HWND(launcher_hv as *mut _)).as_bool()
                     {
@@ -641,13 +751,9 @@ impl HotkeyService {
             })?;
 
         let desired_combo = Arc::new(RwLock::new(initial_combo));
-        let desired_win_hook = Arc::new(AtomicBool::new(initial_win_hook));
-        let desired_start_btn_hook = Arc::new(AtomicBool::new(initial_start_btn_hook));
 
         let (tx, rx) = std::sync::mpsc::channel::<usize>();
         let combo_clone = desired_combo.clone();
-        let win_hook_clone = desired_win_hook.clone();
-        let start_btn_clone = desired_start_btn_hook.clone();
 
         let handle = thread::Builder::new()
             .name("win-shell-hotkey".into())
@@ -687,23 +793,27 @@ impl HotkeyService {
                     return;
                 }
 
-                let fg_hook = SetWinEventHook(
-                    EVENT_SYSTEM_FOREGROUND,
-                    EVENT_SYSTEM_FOREGROUND,
-                    None,
-                    Some(win_event_proc),
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT,
-                );
+                let fg_hook = if worker {
+                    HWINEVENTHOOK::default()
+                } else {
+                    SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        None,
+                        Some(win_event_proc),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT,
+                    )
+                };
 
                 let mut active_kb_hook: Option<HHOOK> = None;
                 let mut active_mouse_hook: Option<HHOOK> = None;
                 apply_config(
                     hwnd,
                     &combo_clone.read(),
-                    win_hook_clone.load(Ordering::Relaxed),
-                    start_btn_clone.load(Ordering::Relaxed),
+                    initial_win_hook,
+                    initial_start_btn_hook,
                     &mut active_kb_hook,
                     &mut active_mouse_hook,
                 );
@@ -717,41 +827,22 @@ impl HotkeyService {
                                 on_trigger(LauncherTrigger::Shortcut);
                             }
                         }
-                        WM_WIN_TAP | WM_START_BTN_CLICK => {
-                            let blocked = HOOK_CTX
-                                .get()
-                                .map(|c| c.game_blocked.load(Ordering::Relaxed))
-                                .unwrap_or(false);
-                            if !blocked {
-                                on_trigger(LauncherTrigger::Start);
+                        // Решение принято в момент нажатия. Смена активного окна
+                        // между отпусканием и обработкой не должна терять второй Win.
+                        WM_WIN_TAP if initial_win_hook => on_trigger(LauncherTrigger::Win),
+                        WM_START_BTN_CLICK if initial_start_btn_hook => {
+                            on_trigger(LauncherTrigger::Button)
+                        }
+                        WM_PULSE => {
+                            if let Some(ctx) = HOOK_CTX.get() {
+                                ctx.pulse.fetch_add(1, Ordering::Relaxed);
                             }
                         }
                         WM_HIDE_LAUNCHER => {
                             on_hide();
                         }
-                        WM_RECONFIGURE => {
-                            let combo = combo_clone.read().clone();
-                            let kb_on = win_hook_clone.load(Ordering::Relaxed);
-                            let mouse_on = start_btn_clone.load(Ordering::Relaxed);
-                            if let Some(ctx) = HOOK_CTX.get() {
-                                ctx.win_hook_enabled.store(kb_on, Ordering::Relaxed);
-                                ctx.start_btn_hook_enabled
-                                    .store(mouse_on, Ordering::Relaxed);
-                                if !kb_on {
-                                    release_injected_win_if_needed(ctx);
-                                }
-                                if !mouse_on {
-                                    ctx.start_btn_swallowed.store(false, Ordering::Relaxed);
-                                }
-                            }
-                            apply_config(
-                                hwnd,
-                                &combo,
-                                kb_on,
-                                mouse_on,
-                                &mut active_kb_hook,
-                                &mut active_mouse_hook,
-                            );
+                        WM_RECONFIGURE if !worker => {
+                            register_shortcut(hwnd, &combo_clone.read());
                         }
                         WM_SHUTDOWN_HOOK | WM_QUIT => break,
                         _ => {
@@ -776,31 +867,18 @@ impl HotkeyService {
                 }
             })?;
 
-        let hwnd = rx.recv().unwrap_or(0);
+        let hwnd = rx.recv()?;
+        anyhow::ensure!(hwnd != 0, "Не удалось создать окно горячих клавиш");
         Ok(Self {
             hwnd,
             desired_combo,
-            desired_win_hook,
-            desired_start_btn_hook,
             stopped: AtomicBool::new(false),
             thread_handle: Mutex::new(Some(handle)),
         })
     }
 
-    pub fn status_summary(&self) -> String {
-        format!(
-            "explorer_hook=off win_key={} start_button={}",
-            self.desired_win_hook.load(Ordering::Relaxed),
-            self.desired_start_btn_hook.load(Ordering::Relaxed),
-        )
-    }
-
-    pub fn update(&self, combo: &str, intercept_win_key: bool, intercept_start_button: bool) {
+    fn update(&self, combo: &str) {
         *self.desired_combo.write() = combo.to_string();
-        self.desired_win_hook
-            .store(intercept_win_key, Ordering::Relaxed);
-        self.desired_start_btn_hook
-            .store(intercept_start_button, Ordering::Relaxed);
         if self.hwnd != 0 {
             unsafe {
                 let _ = PostMessageW(
@@ -819,9 +897,7 @@ impl HotkeyService {
         }
         if let Some(ctx) = HOOK_CTX.get() {
             ctx.shutting_down.store(true, Ordering::SeqCst);
-            unsafe {
-                release_injected_win_if_needed(ctx);
-            }
+            // Пары клавиш завершаются самим потоком обработки при выходе.
         }
         if self.hwnd != 0 {
             unsafe {
@@ -839,14 +915,14 @@ impl HotkeyService {
     }
 }
 
-impl Drop for HotkeyService {
+impl Drop for Listener {
     fn drop(&mut self) {
         self.stop();
     }
 }
 
 unsafe fn release_injected_win_if_needed(ctx: &HookContext) {
-    ctx.win_phys_down.store(false, Ordering::Relaxed);
+    ctx.win_state.store(0, Ordering::Relaxed);
     ctx.combo_used.store(false, Ordering::Relaxed);
     if ctx.win_injected_down.swap(false, Ordering::Relaxed) {
         let win_vk = ctx.which_win_vk.load(Ordering::Relaxed);
@@ -863,8 +939,18 @@ unsafe fn apply_config(
     active_kb_hook: &mut Option<HHOOK>,
     active_mouse_hook: &mut Option<HHOOK>,
 ) {
+    register_shortcut(hwnd, combo);
+    install_start_handlers(
+        intercept_win_key,
+        intercept_start_button,
+        active_kb_hook,
+        active_mouse_hook,
+    );
+}
+
+unsafe fn register_shortcut(hwnd: HWND, combo: &str) {
     let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
-    match parse_hotkey(combo) {
+    let status = match parse_hotkey(combo) {
         Ok(parsed) => {
             if let Err(err) = RegisterHotKey(
                 hwnd,
@@ -873,14 +959,29 @@ unsafe fn apply_config(
                 parsed.vk,
             ) {
                 log::warn!("Не удалось зарегистрировать хоткей '{combo}': {err}");
+                if err.code() == windows::core::HRESULT::from_win32(1409) {
+                    2
+                } else {
+                    3
+                }
             } else {
-                log::info!("Хоткей зарегистрирован: {combo}");
+                1
             }
         }
-        Err(_) if combo.is_empty() => {} // Лаунчер отключён.
-        Err(err) => log::warn!("Ошибка разбора хоткея '{combo}': {err}"),
+        Err(_) if combo.is_empty() => 0,
+        Err(_) => 4,
+    };
+    if let Some(ctx) = HOOK_CTX.get() {
+        ctx.shortcut.store(status, Ordering::Release);
     }
+}
 
+unsafe fn install_start_handlers(
+    intercept_win_key: bool,
+    intercept_start_button: bool,
+    active_kb_hook: &mut Option<HHOOK>,
+    active_mouse_hook: &mut Option<HHOOK>,
+) {
     if intercept_win_key && active_kb_hook.is_none() {
         match SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) {
             Ok(hook) => *active_kb_hook = Some(hook),
@@ -902,11 +1003,41 @@ unsafe fn apply_config(
             let _ = UnhookWindowsHookEx(hook);
         }
     }
+    if let Some(ctx) = HOOK_CTX.get() {
+        ctx.keyboard_registered
+            .store(active_kb_hook.is_some(), Ordering::Release);
+        ctx.mouse_registered
+            .store(active_mouse_hook.is_some(), Ordering::Release);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rapid_taps_are_not_merged_with_autorepeat() {
+        let mut state = 0;
+        for side in [1, 1, 2, 1, 2, 2] {
+            let (held, first) = win_step(state, side, true, false);
+            assert_eq!(first, WinAction::Begin);
+            assert_eq!(win_step(held, side, true, true), (held, WinAction::Hold));
+            (state, _) = win_step(held, side, false, true);
+            assert_eq!(win_step(held, side, false, true), (0, WinAction::Release));
+            assert_eq!(win_step(state, side, false, false), (0, WinAction::Pass));
+        }
+    }
+
+    #[test]
+    fn both_win_keys_release_once_and_exclusions_own_both_edges() {
+        assert_eq!(win_step(1, 2, true, false), (3, WinAction::Hold));
+        assert_eq!(win_step(3, 1, false, false), (2, WinAction::Hold));
+        assert_eq!(win_step(2, 2, false, false), (0, WinAction::Release));
+        let (held, action) = win_step(0, 1, true, true);
+        assert_eq!(action, WinAction::Pass);
+        assert_eq!(win_step(held, 1, true, false), (held, WinAction::Pass));
+        assert_eq!(win_step(held, 1, false, false), (0, WinAction::Pass));
+    }
 
     #[test]
     fn start_click_consumes_only_its_own_release() {
@@ -929,6 +1060,30 @@ mod tests {
         assert_eq!(hk2.vk, 'K' as u32);
         assert_ne!(hk2.modifiers & MOD_CONTROL.0, 0);
         assert_ne!(hk2.modifiers & MOD_SHIFT.0, 0);
+    }
+
+    #[test]
+    fn recorder_limits_and_supported_keys() {
+        for invalid in [
+            "Ctrl+Shift+Alt+K",
+            "Ctrl+X+Y",
+            "Ctrl+Ctrl+K",
+            "Ctrl+Alt",
+            "Alt+F29",
+            "A",
+        ] {
+            assert!(parse_hotkey(invalid).is_err(), "{invalid}");
+        }
+        for (combo, key) in [
+            ("F8", 0x77),
+            ("Ctrl+Alt+Space", 0x20),
+            ("Alt+F", 0x46),
+            ("Ctrl+Numpad0", 0x60),
+            ("Shift+Home", 0x24),
+            ("Win+Shift+Left", 0x25),
+        ] {
+            assert_eq!(parse_hotkey(combo).unwrap().vk, key, "{combo}");
+        }
     }
 
     #[test]

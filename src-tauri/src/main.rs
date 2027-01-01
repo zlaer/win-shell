@@ -60,6 +60,12 @@ fn seed_default_themes(themes_dir: &std::path::Path) {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--start-worker") {
+        if win_shell_core::hotkey::run_start_worker().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     // Поддержка CLI-команд через основной exe (single-instance): `win-shell.exe toggle | settings | reload | quit`
@@ -149,6 +155,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Pending::default())
+        .manage(commands::ShortcutCapture::default())
         .manage(shared.clone())
         .register_uri_scheme_protocol("winicon", move |_ctx, req| {
             let key = req.uri().path().trim_start_matches('/');
@@ -193,12 +200,26 @@ fn main() {
                     combo.to_owned(),
                     intercept_win,
                     intercept_start_btn,
+                    handle.get_webview_window("launcher").and_then(|win| win.hwnd().ok())
+                        .map_or(0, |hwnd| hwnd.0 as usize),
                     guard_cfg,
                     Arc::new(move |source| {
                         // Не блокируем поток WH_KEYBOARD_LL: переносим работу с окном в главный UI-поток.
                         let h2 = h.clone();
                         let s2 = s.clone();
                         let _ = h.run_on_main_thread(move || {
+                            if h2.state::<commands::ShortcutCapture>().active()
+                                && windowing::settings_has_focus(&h2)
+                            {
+                                if source == win_shell_core::hotkey::LauncherTrigger::Shortcut {
+                                    let combo = s2.config.read().hotkey.combo.clone();
+                                    let _ = h2.emit_to("settings", "shortcut-pressed", combo);
+                                    return;
+                                }
+                                if source == win_shell_core::hotkey::LauncherTrigger::Win {
+                                    return;
+                                }
+                            }
                             if s2.config.read().launcher_enabled() {
                                 windowing::toggle_from(&h2, &s2, source);
                             }
@@ -266,11 +287,13 @@ fn main() {
                         "status" => {
                             let hk_status = state_hk_status(&s);
                             let settings_focused = windowing::settings_has_focus(&h);
+                            let system_start = win_shell_core::hotkey::system_start_focused();
                             format!(
-                                "apps={} {hk_status} {} settings_focused={settings_focused} shadow={}",
+                                "apps={} {hk_status} {} settings_focused={settings_focused} shadow={} system_start={system_start} version={}",
                                 s.apps.read().len(),
                                 s.transition.status(),
-                                s.shadow.visible_strength()
+                                s.shadow.visible_strength(),
+                                env!("CARGO_PKG_VERSION")
                             )
                         }
                         other => format!("unknown command: {other}"),
@@ -289,6 +312,9 @@ fn main() {
             }
             // Закрытие окна настроек только прячет его, не убивая резидентный процесс.
             "settings" => {
+                if matches!(event, WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. }) {
+                    window.state::<commands::ShortcutCapture>().cancel();
+                }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
@@ -304,6 +330,7 @@ fn main() {
             commands::run_shell_command,
             commands::run_system_action,
             commands::toggle_pin,
+            commands::move_pin,
             commands::open_app_location,
             commands::hide_launcher_window,
             windowing::launcher_input_ready,
@@ -312,6 +339,10 @@ fn main() {
             commands::get_profile_name,
             commands::list_themes,
             commands::get_config,
+            commands::capture_shortcut,
+            commands::check_shortcut,
+            commands::input_status,
+            commands::restart_input,
             commands::save_config,
             commands::get_modules,
             commands::open_themes_folder,

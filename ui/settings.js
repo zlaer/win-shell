@@ -139,6 +139,99 @@
   };
 
   let currentConfig = null;
+  const inputMode = document.getElementById("opt-input-mode");
+  const startOptions = document.getElementById("start-options");
+  const inputState = document.getElementById("input-state");
+  const inputSummary = document.getElementById("input-summary");
+  const inputDetail = document.getElementById("input-detail");
+  const restartInput = document.getElementById("restart-input");
+  const recorder = shortcutRecorder.attach(el.hotkey, invoke, window.__TAURI__.event.listen, markDirty);
+  let restarting = false;
+  let polling = false;
+  let restartError = "";
+
+  function syncInputMode() {
+    startOptions.hidden = inputMode.value !== "start";
+    if (!startOptions.hidden && !el.winHook.checked && !el.startBtnHook.checked) {
+      el.winHook.checked = el.startBtnHook.checked = true;
+    }
+  }
+
+  inputMode.addEventListener("input", syncInputMode);
+  startOptions.addEventListener("input", () => {
+    if (!el.winHook.checked && !el.startBtnHook.checked) {
+      inputMode.value = "shortcut";
+      syncInputMode();
+    }
+  });
+
+  function showInputHealth(level, text, summary, detail = "") {
+    if (inputState.textContent !== text) inputState.textContent = text;
+    inputState.dataset.level = level;
+    inputSummary.textContent = summary;
+    inputDetail.textContent = detail;
+    inputDetail.hidden = !detail;
+  }
+
+  function renderInputHealth(s) {
+    const combo = currentConfig.hotkey.combo;
+    const issues = [];
+    if (restartError) issues.push(restartError);
+    if (s.shortcut === "conflict") issues.push("Комбинация " + combo + " уже занята. Выберите другую.");
+    if (s.shortcut === "invalid") issues.push("Проверьте сочетание клавиш. Например, Alt+Space.");
+    if (s.shortcut === "error") issues.push("Windows не зарегистрировала сочетание. Попробуйте другое.");
+    if (s.worker === "stopped" || s.worker === "timeout") issues.push("Обработчик «Пуска» не отвечает. Перезапустите его.");
+    if (s.worker === "running") {
+      if (s.win_key && !s.keyboard_registered) issues.push("Не удалось включить обработку Win.");
+      if (s.start_button && !s.mouse_registered) issues.push("Не удалось включить обработку кликов.");
+      else if (s.start_button && !s.buttons) issues.push("Кнопка «Пуск» пока не найдена на панели задач.");
+      if (s.menu_errors) issues.push("Не все системные сочетания удалось обработать.");
+    }
+    const parts = [];
+    if (s.shortcut === "registered") parts.push(combo);
+    if (s.win_key) parts.push("Нажатий Win — " + s.taps);
+    if (s.start_button) parts.push("Кликов по «Пуску» — " + s.clicks);
+    if (s.ignored_win) parts.push("Программных Win — " + s.ignored_win);
+    if (s.passed_win) parts.push("Передано Windows — " + s.passed_win);
+    let text = s.worker === "off" ? "Стандартный режим" : "Обработчик запущен";
+    let level = "ready";
+    if (s.worker === "starting") { text = "Запуск обработчика…"; level = ""; }
+    if (s.blocked) { text = "Пауза по правилу исключения"; level = ""; }
+    if (issues.length) { text = "Требуется проверка"; level = "error"; }
+    const pending = el.hotkey.value.trim() !== combo ||
+      (inputMode.value === "start" && el.winHook.checked) !== s.win_key ||
+      (inputMode.value === "start" && el.startBtnHook.checked) !== s.start_button;
+    restartInput.disabled = pending;
+    if (pending) issues.push("Показано текущее состояние. Сохраните изменения для проверки.");
+    showInputHealth(level, text, parts.join("  ·  "), issues.join(" "));
+  }
+
+  async function refreshInput() {
+    if (!currentConfig || restarting || polling || document.hidden || !inputState.closest(".tab.active")) return;
+    polling = true;
+    try {
+      const status = await invoke("input_status");
+      if (!restarting) renderInputHealth(status);
+    } catch (err) {
+      showInputHealth("error", "Диагностика недоступна", String(err));
+    } finally { polling = false; }
+  }
+
+  restartInput.addEventListener("click", async () => {
+    restarting = restartInput.disabled = true;
+    restartError = "";
+    showInputHealth("", "Перезапуск…", "Проверяем горячую клавишу и обработчик «Пуска».");
+    try {
+      await invoke("restart_input");
+    } catch (err) {
+      restartError = "Не удалось перезапустить обработчик. " + err;
+    } finally {
+      restarting = restartInput.disabled = false;
+      refreshInput();
+    }
+  });
+  setInterval(refreshInput, 1000);
+  document.addEventListener("visibilitychange", refreshInput);
 
   function activateTab(tabId) {
     nav.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -149,6 +242,7 @@
     });
     main.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.id === "tab-" + tabId));
     main.scrollTop = 0;
+    refreshInput();
   }
 
   function navigate(tabId) {
@@ -534,9 +628,11 @@
     el.pinnedLayout.value = cfg.general.pinned_layout || "grid";
     el.maxResults.value = cfg.general.max_results;
 
-    el.hotkey.value = cfg.hotkey.combo;
+    recorder.set(cfg.hotkey.combo);
     el.winHook.checked = !!cfg.hotkey.intercept_win_key;
     el.startBtnHook.checked = !!cfg.hotkey.intercept_start_button;
+    inputMode.value = el.winHook.checked || el.startBtnHook.checked ? "start" : "shortcut";
+    syncInputMode();
     el.hideFullscreen.checked = !!cfg.general.hide_in_fullscreen;
     el.blacklist.value = (cfg.general.process_blacklist || []).join("\n");
 
@@ -621,8 +717,8 @@
       },
       hotkey: {
         combo: el.hotkey.value.trim() || "Alt+Space",
-        intercept_win_key: el.winHook.checked,
-        intercept_start_button: el.startBtnHook.checked,
+        intercept_win_key: inputMode.value === "start" && el.winHook.checked,
+        intercept_start_button: inputMode.value === "start" && el.startBtnHook.checked,
       },
       window: {
         position: el.position.value,
@@ -647,6 +743,7 @@
       showSaveStatus("Сохранение…");
       await invoke("save_config", { newConfig: updated });
       currentConfig = updated;
+      refreshInput();
       if (revision !== snapshot) return;
       dirty = false;
       showSaveStatus("Сохранено и применено", "success");

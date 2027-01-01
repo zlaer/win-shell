@@ -204,6 +204,17 @@ pub fn run_system_action(
 }
 
 #[tauri::command]
+pub fn move_pin(
+    state: State<'_, Arc<SharedState>>,
+    from_id: String,
+    to_id: String,
+) -> Result<(), String> {
+    state.pinned.write()
+        .move_and_save(&from_id, &to_id, &state.paths.pinned_file)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn toggle_pin(
     app: AppHandle,
     state: State<'_, Arc<SharedState>>,
@@ -322,6 +333,65 @@ pub fn list_themes(state: State<'_, Arc<SharedState>>) -> Vec<ThemeInfo> {
     out
 }
 
+// Нажатие уже зарегистрированной комбинации приходит как WM_HOTKEY,
+// минуя WebView. На время записи направляем его в открытые настройки.
+#[derive(Default)]
+pub struct ShortcutCapture(parking_lot::Mutex<Option<std::time::Instant>>);
+
+impl ShortcutCapture {
+    pub fn cancel(&self) {
+        *self.0.lock() = None;
+    }
+
+    pub fn active(&self) -> bool {
+        self.0.lock().is_some_and(|t| t.elapsed().as_secs() < 30)
+    }
+}
+
+#[tauri::command]
+pub fn capture_shortcut(window: tauri::WebviewWindow, state: State<'_, ShortcutCapture>, active: bool) {
+    if window.label() == "settings" {
+        *state.0.lock() = active.then(std::time::Instant::now);
+    }
+}
+
+#[tauri::command]
+pub fn check_shortcut(combo: String, state: State<'_, Arc<SharedState>>) -> Result<(), String> {
+    use win_shell_core::hotkey::parse_hotkey;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    };
+
+    let key = parse_hotkey(&combo).map_err(|e| e.to_string())?;
+    if parse_hotkey(&state.config.read().hotkey.combo).ok().as_ref() == Some(&key) {
+        return Ok(());
+    }
+    // Проверяем до автосохранения, чтобы при конфликте оставить рабочую комбинацию.
+    const CHECK_ID: i32 = 0x5753;
+    unsafe {
+        RegisterHotKey(HWND::default(), CHECK_ID, HOT_KEY_MODIFIERS(key.modifiers), key.vk)
+            .map_err(|_| "Сочетание занято или зарезервировано Windows")?;
+        UnregisterHotKey(HWND::default(), CHECK_ID).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn input_status(state: State<'_, Arc<SharedState>>) -> Result<win_shell_core::hotkey::InputStatus, String> {
+    state.hotkey.read().as_ref().map(|hk| hk.status())
+        .ok_or_else(|| "Служба горячих клавиш недоступна".into())
+}
+
+#[tauri::command]
+pub async fn restart_input(state: State<'_, Arc<SharedState>>) -> Result<(), String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        shared.hotkey.read().as_ref().ok_or("Служба горячих клавиш недоступна")?
+            .restart().map_err(|err| err.to_string())
+    }).await.map_err(|err| err.to_string())?
+}
+
 #[tauri::command]
 pub fn get_config(state: State<'_, Arc<SharedState>>) -> Config {
     let mut cfg = state.config.read().clone();
@@ -395,11 +465,9 @@ pub fn save_config(
 
     *state.general_for_hotkey.write() = new_config.general.clone();
 
-    if old.launcher_bindings() != new_config.launcher_bindings() {
-        if let Some(hk) = state.hotkey.read().as_ref() {
-            let (combo, win, button) = new_config.launcher_bindings();
-            hk.update(combo, win, button);
-        }
+    if let Some(hk) = state.hotkey.read().as_ref() {
+        let (combo, win, button) = new_config.launcher_bindings();
+        hk.update(combo, win, button);
     }
 
     if let Some(win) = app.get_webview_window("launcher") {

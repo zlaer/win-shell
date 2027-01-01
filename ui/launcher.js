@@ -43,6 +43,38 @@
   let queryVersion = 0;
   let pinnedCount = 0;
   let pinnedLayout = "grid";
+  let savingOrder = false;
+  const reorder = pinDrag.attach(pinnedGrid, content, {
+    read() {
+      if (savingOrder || shell.inert || pageMotion || input.value.trim() || !lastResponse) return;
+      const count = Math.min(pinnedCount, lastResponse.pinned.length);
+      return { count, paged: launchpad, page: launchpad ? currentPage : 0, size: pageSize || count };
+    },
+    previewPage(page, from, to) {
+      showGridPage(page, pinDrag.move(flatItems, from, to));
+    },
+    async finish(from, to) {
+      const pins = lastResponse.pinned;
+      const scroll = content.scrollTop;
+      selectedIndex = to;
+      lastResponse.pinned = pinDrag.move(pins, from, to);
+      render(lastResponse);
+      content.scrollTop = scroll;
+      focusSearchInput();
+      if (from === to) return;
+      savingOrder = true;
+      ++queryVersion;
+      try {
+        await invoke("move_pin", { fromId: pins[from].app.id, toId: pins[to].app.id });
+      } catch (err) {
+        await runQuery();
+        delete statusCount.dataset.count;
+        statusCount.textContent = "Не удалось изменить порядок: " + err;
+      } finally {
+        savingOrder = false;
+      }
+    },
+  });
 
   async function loadTheme() {
     try {
@@ -83,6 +115,7 @@
   function iconElement(app, sizeClass = "") {
     if (app.icon_key) {
       const img = document.createElement("img");
+      img.draggable = false;
       img.src = `http://winicon.localhost/${encodeURIComponent(app.icon_key)}`;
       img.alt = "";
       img.loading = launchpad ? "eager" : "lazy";
@@ -167,14 +200,14 @@
     };
   }
 
-  function showGridPage(page) {
+  function showGridPage(page, preview = null) {
     if (page === currentPage) return;
-    if (launchpad && currentPage >= 0 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!preview && launchpad && currentPage >= 0 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
       slidePage(Math.sign(page - currentPage));
     }
     currentPage = page;
     const first = page * pageSize;
-    const tiles = flatItems.slice(first, first + pageSize).map((item, i) =>
+    const tiles = (preview || flatItems).slice(first, first + pageSize).map((item, i) =>
       appTile({ app: item.data, pinned: item.pinned }, first + i));
     pinnedGrid.replaceChildren(...tiles);
     content.scrollTop = 0;
@@ -230,6 +263,7 @@
   }
 
   function render(res) {
+    reorder.cancel(false);
     stopPageMotion();
     hideContextMenu();
     closePowerMenu();
@@ -510,6 +544,7 @@
   });
   let lastWheel = -Infinity;
   shell.addEventListener("wheel", (e) => {
+    if (reorder.moving()) { e.preventDefault(); return; }
     if (!launchpad || !pages.childElementCount || !contextMenu.classList.contains("hidden")) return;
     const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
     if (Math.abs(delta) < 3 || e.timeStamp - lastWheel < 240) return;
@@ -581,6 +616,11 @@
 
   document.addEventListener("keydown", async (e) => {
     if (shell.inert) return;
+    if (reorder.moving()) {
+      e.preventDefault();
+      if (e.key === "Escape") reorder.cancel();
+      return;
+    }
     if (powerToggle.getAttribute("aria-expanded") === "true") {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -721,6 +761,7 @@
   let closingToken = null;
   listen("launcher-closing", async ({ payload: [effect, duration, token] }) => {
     closingToken = token;
+    reorder.cancel();
     clearTimeout(pendingCopyHide);
     stopPageMotion();
     hideContextMenu();

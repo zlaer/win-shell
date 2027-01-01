@@ -742,7 +742,7 @@ pub fn toggle_from(app: &AppHandle, state: &SharedState, source: LauncherTrigger
     if visible && !state.transition.is_closing() {
         request_hide(app, "toggle");
     } else {
-        show_launcher(app, state, source == LauncherTrigger::Start);
+        show_launcher(app, state, source != LauncherTrigger::Shortcut);
     }
 }
 
