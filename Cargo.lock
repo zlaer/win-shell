@@ -4254,7 +4254,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4262,6 +4262,7 @@ dependencies = [
  "log",
  "minisign-verify",
  "parking_lot",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",
@@ -4273,7 +4274,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-cli"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "win-shell-core",
@@ -4281,7 +4282,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "dirs 5.0.1",
@@ -4302,7 +4303,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-explorer-mod"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "minhook",
  "windows 0.58.0",

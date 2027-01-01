@@ -207,6 +207,62 @@
             </section>
           </template>
 
+          <div id="bar-settings" hidden>
+            <div class="group-card">
+              <div class="group-title">Размещение</div>
+              <p class="check-sub">Перетащите показатели в примере выше, чтобы изменить порядок. В режиме перемещения на панели потяните один из них за пределы группы, чтобы сдвинуть весь блок.</p>
+              <div class="field-row bar-tools">
+                <button type="button" class="btn-secondary" id="bar-edit" aria-pressed="false">Двигать на панели</button>
+                <button type="button" class="btn-secondary" id="bar-reset">Сбросить расположение</button>
+              </div>
+              <div class="field-row" data-search="виджеты панели задач слева справа">
+                <label for="bar-side" class="field-label">Сторона панели</label>
+                <select id="bar-side"><option value="left">Слева</option><option value="right">Справа</option></select>
+              </div>
+              <div class="field-row" data-search="переполнение нехватка места значки сжать перенести скрыть">
+                <label for="bar-overflow" class="field-label">При нехватке места</label>
+                <select id="bar-overflow">
+                  <option value="compact">Сжать виджеты</option>
+                  <option value="move">На другую сторону</option>
+                  <option value="hide">Скрыть виджеты</option>
+                </select>
+              </div>
+              <p id="bar-explain" class="check-sub" aria-live="polite"></p>
+              <label class="check-row" data-search="мониторы дисплеи экраны">
+                <input type="checkbox" id="bar-monitors"><span class="check-box"></span>
+                <span class="check-label">На всех мониторах с панелью задач</span>
+              </label>
+            </div>
+            <div class="group-card">
+              <div class="group-title">Показатели</div>
+              <label class="check-row" data-search="cpu процессор загрузка">
+                <input type="checkbox" id="bar-cpu"><span class="check-box"></span>
+                <span class="check-label">Загрузка процессора</span>
+              </label>
+              <label class="check-row" data-search="gpu видеокарта загрузка">
+                <input type="checkbox" id="bar-gpu"><span class="check-box"></span>
+                <span class="check-label">Загрузка видеокарты</span>
+              </label>
+              <label class="check-row" data-search="ram озу оперативная память">
+                <input type="checkbox" id="bar-ram"><span class="check-box"></span>
+                <span class="check-label">Использование оперативной памяти</span>
+              </label>
+              <label class="check-row" data-search="температура датчики cpu gpu LibreHardwareMonitor">
+                <input type="checkbox" id="bar-temperatures"><span class="check-box"></span>
+                <span class="check-text"><span class="check-label">Температура CPU и GPU</span>
+                  <span class="check-sub">Нужен локальный веб-сервер LibreHardwareMonitor на 127.0.0.1:8085. Прочерк означает, что датчик недоступен.</span>
+                </span>
+              </label>
+              <div class="field-row" data-search="интервал частота обновления">
+                <label for="bar-interval" class="field-label">Обновлять показания</label>
+                <select id="bar-interval">
+                  <option value="1">Каждую секунду</option>
+                  <option value="2">Раз в 2 секунды</option>
+                  <option value="5">Раз в 5 секунд</option>
+                </select>
+              </div>
+            </div>
+          </div>
           <div id="launcher-settings" hidden>
             <div class="slider-row" id="launchpad-scale" data-search="масштаб значков размер иконок полноэкранный launchpad" hidden>
               <span class="field-label">Масштаб значков</span>

@@ -43,7 +43,7 @@ pub struct SharedState {
     pub transition: LauncherTransition,
     pub shadow: crate::shadow::LauncherShadow,
     pub paths: AppPaths,
-    pub config: RwLock<Config>,
+    pub config: Arc<RwLock<Config>>,
     pub pinned: RwLock<PinnedList>,
     pub frecency: RwLock<FrecencyState>,
     pub apps: RwLock<Vec<AppEntry>>,

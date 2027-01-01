@@ -189,6 +189,19 @@ pub fn run_system_action(
             Ok(())
         }
         "open-config" => launch::open_folder(&state.paths.config_dir).map_err(|e| e.to_string()),
+        "documents" | "pictures" | "music" | "downloads" | "computer" | "control" | "printers" | "defaults" => {
+            let target = match action.as_str() {
+                "documents" => "shell:Personal",
+                "pictures" => "shell:My Pictures",
+                "music" => "shell:My Music",
+                "downloads" => "shell:Downloads",
+                "computer" => "shell:MyComputerFolder",
+                "control" => "shell:ControlPanelFolder",
+                "printers" => "ms-settings:printers",
+                _ => "ms-settings:defaultapps",
+            };
+            launch::shell_execute("open", target, None).map_err(|e| e.to_string())
+        }
         "quit" => {
             if let Some(hk) = state.hotkey.read().as_ref() {
                 hk.stop();

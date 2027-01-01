@@ -1,0 +1,138 @@
+body.win7 {
+  --font: "Segoe UI", sans-serif;
+  --glass: linear-gradient(165deg, #ffffff1a, transparent 22%, #0001 68%, #ffffff12),
+    linear-gradient(var(--glass-top), var(--glass-middle) 32%, var(--glass-middle) 61%, var(--glass-bottom));
+  font: 12px var(--font);
+}
+body.win7[data-backdrop] .shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(150px, 35%, 210px);
+  grid-template-rows: minmax(0, 1fr) auto 46px;
+  padding: 7px;
+  border: 1px solid #071b31;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px #ffffff57;
+  background: var(--glass);
+}
+.win7[data-backdrop]:is([data-backdrop=acrylic],[data-backdrop=mica]) .shell {
+  background: linear-gradient(160deg,#fff2,transparent 30%,#0001 65%,#fff1),
+    linear-gradient(color-mix(in srgb,var(--glass-top) 78%,transparent),
+      color-mix(in srgb,var(--glass-middle) 87%,transparent) 42%,
+      color-mix(in srgb,var(--glass-bottom) 74%,transparent));
+}
+.win7 .content {
+  grid-area: 1 / 1;
+  background: var(--bg);
+  padding: 3px;
+  border-radius: 4px 4px 0 0;
+  box-shadow: 0 -1px 1px #001c3999;
+  min-height: 0;
+}
+.win7 .section-label, .win7 #status-count, .win7 #profile svg,
+.win7 #power-toggle svg { display: none; }
+.win7 .section, .win7 .pinned-grid.pinned-list { margin: 0; padding: 0; gap: 0; }
+.win7 .result-row {
+  border-radius: 4px;
+  height: clamp(36px, 7.6vh, 46px);
+  gap: 8px;
+  padding: 1px 5px;
+}
+.win7 .result-row :is(img,.fallback-icon) { width: 30px; height: 30px; }
+.win7 .result-row .row-title { font: 12px var(--font); }
+.win7 button { cursor: pointer; font: inherit; color: inherit; }
+.win7 #programs {
+  grid-area: 2 / 1;
+  text-align: left;
+  background: var(--bg);
+  border: 1px solid transparent;
+  border-top-color: var(--border);
+  padding: 7px 8px;
+}
+.win7 #programs::before { content: "▶"; display: inline-block; width: 31px; font-size: 10px; }
+.win7 #programs.back::before { content: "◀"; }
+.win7 #programs:hover {
+  background: linear-gradient(var(--bg-hover),var(--bg-selected));
+  border-color: var(--border-accent);
+  box-shadow: inset 0 0 0 1px #fff3;
+}
+body.win7 .search-bar {
+  grid-area: 3 / 1;
+  position: relative;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: none;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 4px 4px;
+}
+.win7 #search-input {
+  width: 100%; min-width: 0;
+  font: 12px var(--font);
+  padding: 3px 25px 3px 5px;
+  background: var(--bg);
+  border: 1px solid var(--text-muted);
+  box-shadow: inset 1px 1px 2px #0002;
+}
+.win7 #search-input:focus { border-color: var(--accent); }
+.win7 #search-input::placeholder { font: italic 12px var(--font); }
+.win7 .search-icon { position: absolute; right: 18px; width: 15px; pointer-events: none; transform: scaleX(-1); }
+body.win7 .footer {
+  grid-area: 1 / 2 / 4 / 3;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0 0 0 7px;
+  background: none;
+  border: none;
+  color: white;
+  font-size: 12px;
+}
+.win7 :is(#profile,#places button) {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: clamp(5px,1.55vh,10px) 7px;
+  text-shadow: 0 1px 2px #001629;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+.win7 #profile::before {
+  content: "";
+  display: block;
+  width: 46px; height: 46px;
+  margin: -5px auto 9px;
+  border: 3px solid #ffffff94;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px #12334c, inset 0 0 0 1px white, 1px 2px 4px #0006;
+  background: radial-gradient(circle at 68% 32%,#fffce2 0 10%,transparent 11%),
+    radial-gradient(ellipse 96% 51% at 20% 108%,#448345 55%,#a9cf61 75%,transparent 76%),
+    radial-gradient(ellipse 90% 50% at 93% 96%,#425e86 55%,#658cb9 72%,transparent 73%),
+    linear-gradient(#5098df,#ffde9a 59%,#f59550);
+}
+.win7 #profile-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win7 #places { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.win7 #places hr { border: none; border-top: 1px solid #0004; border-bottom: 1px solid #fff2; margin: 2px 7px; }
+.win7 .result-row:is(.selected,:hover),
+.win7 :is(#profile,#places button):is(:hover,:focus-visible),
+.win7 #power-toggle {
+  border-color: #00172c99;
+  background: linear-gradient(#ffffff45,#ffffff20 49%,#0002 50%,#ffffff22);
+  box-shadow: inset 0 0 0 1px #ffffff55;
+}
+.win7 .power-actions { position: relative; height: 46px; margin: 0; }
+.win7 #power-toggle {
+  display: flex; align-items: center;
+  font-size: 11px; border-width: 1px; border-radius: 3px;
+  padding-left: 6px; text-shadow: 0 1px 2px #000;
+}
+.win7 #power-toggle::before { content: "Завершение работы"; }
+.win7 #power-toggle::after { content: "▶"; padding: 5px; font-size: 9px; margin-left: 5px; border-left: 1px solid #0005; }
+.win7 #power-toggle:hover { background-color: #ffffff26; }
+.win7 #power-menu {
+  display: none; position: absolute; bottom: 38px; right: 0;
+  padding: 4px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 3px 10px #0005;
+}
+.win7 #power-toggle[aria-expanded=true] + #power-menu { display: grid; }
+.win7 #power-menu .power-btn { justify-content: flex-start; width: auto; height: 32px; padding: 0 8px; gap: 8px; }
+.win7 .power-btn::after { content: attr(aria-label); white-space: nowrap; }

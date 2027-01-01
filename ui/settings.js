@@ -234,6 +234,7 @@
   document.addEventListener("visibilitychange", refreshInput);
 
   function activateTab(tabId) {
+    if (tabId !== "module-bar") finishBarEdit();
     nav.querySelectorAll(".nav-btn").forEach((btn) => {
       const active = btn.dataset.tab === tabId;
       btn.classList.toggle("active", active);
@@ -312,7 +313,7 @@
       loadThemes(available);
       fillThemes(el.theme, el.theme.value);
       for (const { select } of moduleViews.values()) {
-        fillThemes(select, select.value, true);
+        if (select) fillThemes(select, select.value, true);
       }
       updatePreview();
     } catch (err) {
@@ -324,6 +325,8 @@
     host.append(document.getElementById("preview-template").content.cloneNode(true));
   }
 
+  const isWin7 = theme => ["win7", "win7-dark"].includes(theme?.id);
+
   function paintPreview(host, theme) {
     for (const name of Object.keys(previewVars)) {
       host.style.setProperty("--pv-" + name, theme?.vars[name] || "");
@@ -332,26 +335,157 @@
     const frost = ["frost-panel", "frost-panel-dark"].includes(theme?.id);
     host.classList.toggle("pv-start", frost || ["start-graphite", "aurora-launchpad"].includes(theme?.id));
     host.classList.toggle("pv-frost", frost);
+    host.classList.toggle("pv-win7", isWin7(theme));
+    host.classList.toggle("pv-win7-dark", theme?.id === "win7-dark");
     host.classList.toggle("pv-frost-dark", theme?.id === "frost-panel-dark");
     host.classList.toggle("pv-launchpad", theme?.id === "aurora-launchpad");
     host.querySelector(".pv-search span:last-child").textContent =
-      frost ? "Приложения" : theme?.id === "aurora-launchpad" ? "Поиск" : "Поиск программ…";
+      isWin7(theme) ? "Найти программы и файлы" : frost ? "Приложения" : theme?.id === "aurora-launchpad" ? "Поиск" : "Поиск программ…";
+  }
+
+  const barField = id => document.getElementById("bar-" + id);
+  const barChecks = ["cpu", "gpu", "ram", "temperatures"];
+  const samples = [["cpu", "CPU", "24%"], ["gpu", "GPU", "16%"], ["ram", "RAM", "51%"],
+    ["temperatures", "CPU °", "52°C"], ["temperatures", "GPU °", "46°C"]];
+  const defaultOrder = samples.map(([,label]) => label);
+  let barOrder = [...defaultOrder], barOffset = 0;
+  const editBar = barField("edit");
+  function setEditing(on) {
+    editBar.setAttribute("aria-pressed", String(on));
+    editBar.textContent = on ? "Готово" : "Двигать на панели";
+  }
+  function finishBarEdit() {
+    if (editBar.getAttribute("aria-pressed") !== "true") return;
+    setEditing(false);
+    invoke("edit_widgets", { layout: null }).catch(console.error);
+  }
+  function setLayout(layout) {
+    barOrder = [...new Set([...(layout.order || []), ...defaultOrder])].filter(id => defaultOrder.includes(id));
+    barOffset = layout.offset || 0;
+    barField("side").value = layout.right ? "right" : "left";
+  }
+  editBar.addEventListener("click", async () => {
+    if (editBar.getAttribute("aria-pressed") === "true") return finishBarEdit();
+    try {
+      await invoke("edit_widgets", { layout: barSettings() });
+      setEditing(true);
+    } catch (e) { showSaveStatus(String(e), "error"); }
+  });
+  window.__TAURI__.event.listen("widget-edit-ended", () => setEditing(false));
+  window.__TAURI__.event.listen("widget-layout", ({payload}) => {
+    setLayout(payload);
+    updatePreview();
+    markDirty();
+  });
+  barField("reset").addEventListener("click", () => {
+    finishBarEdit();
+    setLayout({right:false});
+    updatePreview();
+    markDirty();
+  });
+  barField("side").addEventListener("input", () => { barOffset = 0; });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") finishBarEdit();
+  });
+  function barSettings() {
+    return {
+      ...Object.fromEntries(barChecks.map(key => [key, barField(key).checked])),
+      all_monitors: barField("monitors").checked,
+      right: barField("side").value === "right",
+      order: [...barOrder],
+      offset: barOffset,
+      overflow: barField("overflow").value,
+      interval: Number(barField("interval").value)
+    };
+  }
+
+  function paintBar(host) {
+    const cfg = barSettings();
+    barField("explain").textContent = {
+      compact: "Сократить интервалы между показателями. Если места всё равно мало, временно скрыть виджеты.",
+      move: "Сначала попробовать другую сторону, затем компактный вид. Если обе стороны заняты, временно скрыть виджеты.",
+      hide: "Скрыть весь блок до освобождения места на выбранной стороне."
+    }[cfg.overflow];
+    host.className = "module-preview bar-preview" + (cfg.right ? " right" : "");
+    const group = element("div", "bar-samples");
+    for (const label of barOrder) {
+      const [key, , value] = samples.find(item => item[1] === label);
+      if (!cfg[key]) continue;
+      const sample = element("span", "");
+      sample.dataset.indicator = label;
+      sample.title = "Перетащите, чтобы изменить порядок";
+      sample.append(element("small", "", label), value);
+      group.append(sample);
+    }
+    if (!group.childElementCount) group.textContent = "Выберите показатели";
+    host.replaceChildren(group, element("span", "bar-apps"), element("span", "bar-clock", "12:45"));
+    host.title = "Пример панели задач с условными показаниями";
+  }
+  barField("settings").addEventListener("input", () => { finishBarEdit(); updatePreview(); });
+
+  function attachIndicatorDrag(host) {
+    let drag;
+    const cancel = () => {
+      if (!drag) return;
+      drag.item.classList.remove("dragging");
+      drag.item.style.transform = "";
+      drag.target?.classList.remove("target");
+      drag = null;
+    };
+    host.addEventListener("pointerdown", e => {
+      const item = e.target.closest("[data-indicator]");
+      if (!item || e.button !== 0 || drag) return;
+      e.preventDefault();
+      host.setPointerCapture(e.pointerId);
+      drag = {item, id:e.pointerId, x:e.clientX, rects:[...item.parentElement.children].map(node => [node,node.getBoundingClientRect()])};
+    });
+    host.addEventListener("pointermove", e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag.item.classList.add("dragging");
+      drag.item.style.transform = `translateX(${e.clientX - drag.x}px)`;
+      drag.target?.classList.remove("target");
+      drag.target = drag.rects.find(([,r]) => e.clientX >= r.left-3 && e.clientX <= r.right+3 && e.clientY >= r.top && e.clientY <= r.bottom)?.[0];
+      drag.target?.classList.add("target");
+    });
+    host.addEventListener("pointerup", e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const {item, target, rects} = drag;
+      cancel();
+      if (!target || target === item) return;
+      const visible = rects.map(([node]) => node.dataset.indicator);
+      const from = visible.indexOf(item.dataset.indicator), to = visible.indexOf(target.dataset.indicator);
+      visible.splice(to, 0, visible.splice(from,1)[0]);
+      let i = 0;
+      barOrder = barOrder.map(id => visible.includes(id) ? visible[i++] : id);
+      finishBarEdit();
+      updatePreview();
+      markDirty();
+    });
+    host.addEventListener("lostpointercapture", cancel);
+    window.addEventListener("blur", cancel);
+    document.addEventListener("keydown", e => { if (e.key === "Escape") cancel(); });
   }
 
   function updatePreview() {
     const global = themes.get(el.theme.value) || themes.get("dark-minimal");
     paintPreview(globalPreview, global);
     for (const view of moduleViews.values()) {
+      if (!view.select) {
+        paintBar(view.preview);
+        continue;
+      }
       const own = themes.get(view.select.value);
       const effective = own || global;
       if (view.sizePreset) {
         const frost = ["frost-panel", "frost-panel-dark"].includes(effective?.id);
         const full = effective?.id === "aurora-launchpad";
-        view.sizePreset.hidden = !frost && effective?.id !== "start-graphite";
+        const classic = isWin7(effective);
+        view.sizePreset.hidden = !classic && !frost && effective?.id !== "start-graphite";
         const sizeButton = view.sizePreset.querySelector("button");
-        sizeButton.textContent = frost ? "Применить 590 × 510" : "Применить 640 × 720";
-        sizeButton.dataset.width = frost ? 590 : 640;
-        sizeButton.dataset.height = frost ? 510 : 720;
+        const [width, height] = classic ? [420, 500] : frost ? [590, 510] : [640, 720];
+        sizeButton.textContent = `Применить ${width} × ${height}`;
+        sizeButton.dataset.width = width;
+        sizeButton.dataset.height = height;
         view.gridOptions.hidden = !full && (!frost || el.displayMode.value === "all");
         view.gridOptions.querySelector("span").textContent = full ? "На весь монитор" : "Только закреплённые";
         view.gridOptions.querySelector("button").hidden = el.displayMode.value === "all";
@@ -360,7 +494,7 @@
         el.backdrop.closest(".group-card").hidden = frost;
         el.width.closest(".group-card").hidden = full;
         el.position.closest(".field-row").hidden = full;
-        el.pinnedLayout.closest(".field-row").hidden = full || frost;
+        el.pinnedLayout.closest(".field-row").hidden = full || frost || classic;
       }
       paintPreview(view.preview, effective);
       view.select.options[0].text = "Общая тема · " + (global?.title || "Default dark");
@@ -375,7 +509,8 @@
     let count = 0;
     for (const view of moduleViews.values()) {
       const enabled = view.toggle.checked;
-      view.navButton.hidden = view.summary.hidden = view.dot.hidden = !enabled;
+      view.navButton.hidden = !enabled;
+      if (view.select) view.summary.hidden = view.dot.hidden = !enabled;
       view.title.disabled = !enabled;
       if (enabled) count++;
     }
@@ -412,7 +547,8 @@
     toggle.addEventListener("change", refreshModules);
     const dot = element("span", "theme-dot");
     title.addEventListener("click", () => navigate(tabId));
-    card.append(dot, toggle);
+    if (m.id !== "bar") card.append(dot);
+    card.append(toggle);
     el.modulesList.append(card);
 
     const navButton = element("button", "nav-btn");
@@ -426,10 +562,16 @@
     page.id = "tab-" + tabId;
     page.querySelector("h1").textContent = m.name;
     const preview = page.querySelector(".module-preview");
-    addPreview(preview);
-    const select = page.querySelector(".module-theme");
-    fillThemes(select, currentConfig.module_themes?.[m.id], true);
-    select.addEventListener("change", updatePreview);
+    let select = null;
+    if (m.id === "bar") {
+      attachIndicatorDrag(preview);
+      page.querySelector(".module-theme").closest(".field-row").remove();
+    } else {
+      addPreview(preview);
+      select = page.querySelector(".module-theme");
+      fillThemes(select, currentConfig.module_themes?.[m.id], true);
+      select.addEventListener("change", updatePreview);
+    }
     let sizePreset, gridOptions;
     if (m.id === "launcher") {
       sizePreset = element("div", "field-row");
@@ -470,7 +612,7 @@
     const summaryText = element("span", "theme-name");
     summary.append(element("span", "module-title", m.name), summaryText);
     summary.addEventListener("click", () => navigate(tabId));
-    document.getElementById("theme-summary").append(summary);
+    if (select) document.getElementById("theme-summary").append(summary);
     moduleViews.set(m.id, { toggle, navButton, title, preview, select, sizePreset, gridOptions, summary, summaryText, dot });
   }
 
@@ -613,6 +755,12 @@
   animations.addEventListener("input", syncAnimations);
 
   function restoreForm(cfg) {
+    for (const key of barChecks) barField(key).checked = cfg.bar[key];
+    barField("monitors").checked = cfg.bar.all_monitors;
+    finishBarEdit();
+    setLayout(cfg.bar);
+    barField("overflow").value = cfg.bar.overflow;
+    barField("interval").value = cfg.bar.interval;
     el.autostart.checked = !!cfg.general.autostart;
     autosave.checked = cfg.general.autosave;
     animations.checked = cfg.general.settings_animations;
@@ -653,7 +801,7 @@
     fillThemes(el.theme, cfg.window.theme);
     for (const [id, view] of moduleViews) {
       view.toggle.checked = cfg.modules[id] ?? (id === "launcher");
-      fillThemes(view.select, cfg.module_themes?.[id], true);
+      if (view.select) fillThemes(view.select, cfg.module_themes?.[id], true);
       if (!view.toggle.checked && view.navButton.classList.contains("active")) navigate("modules");
     }
     refreshModules();
@@ -690,7 +838,7 @@
     const module_themes = { ...currentConfig.module_themes };
     for (const [id, view] of moduleViews) {
       modules[id] = view.toggle.checked;
-      if (view.select.value) module_themes[id] = view.select.value;
+      if (view.select?.value) module_themes[id] = view.select.value;
       else delete module_themes[id];
     }
 
@@ -698,6 +846,7 @@
       ...currentConfig,
       modules,
       module_themes,
+      bar: barSettings(),
       general: {
         ...currentConfig.general,
         autostart: el.autostart.checked,

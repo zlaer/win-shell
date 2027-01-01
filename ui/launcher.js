@@ -25,6 +25,10 @@
   const pages = document.getElementById("grid-pages");
   const content = document.getElementById("content");
   let startLayout = false;
+  let win7 = false;
+  let catalog = false;
+  const programs = document.getElementById("programs");
+  const places = document.getElementById("places");
   let appGrid = false;
   let launchpad = false;
   let pageSize = 0;
@@ -82,15 +86,19 @@
       document.getElementById("user-theme").textContent = css || "";
       const layout = getComputedStyle(document.documentElement).getPropertyValue("--launcher-layout").trim();
       startLayout = layout === "start";
+      win7 = layout === "win7";
+      catalog = false;
+      document.body.classList.toggle("win7", win7);
+      places.hidden = !win7;
       launchpad = layout === "launchpad";
       appGrid = launchpad || layout === "frost";
       document.body.classList.toggle("app-grid", appGrid);
       document.body.classList.toggle("launchpad", launchpad);
       document.body.classList.toggle("frost-panel", layout === "frost");
-      input.placeholder = launchpad ? "Поиск" : appGrid ? "Приложения" : "Поиск программ…";
+      input.placeholder = win7 ? "Найти программы и файлы" : launchpad ? "Поиск" : appGrid ? "Приложения" : "Поиск программ…";
       powerToggle.title = appGrid ? "Настройки и питание" : "Питание";
       powerToggle.setAttribute("aria-label", powerToggle.title);
-      if (startLayout && !profileLoaded) {
+      if ((startLayout || win7) && !profileLoaded) {
         invoke("get_profile_name").then(name => {
           document.getElementById("profile-name").textContent = name;
           profileLoaded = true;
@@ -140,7 +148,7 @@
     const version = ++queryVersion;
     const query = input.value;
     try {
-      const res = await invoke("query_launcher", { query, appGrid });
+      const res = await invoke("query_launcher", { query, appGrid: appGrid || win7 });
       if (version !== queryVersion || query !== input.value) return;
       lastResponse = res;
       render(res);
@@ -273,7 +281,16 @@
     currentPage = -1;
     pages.replaceChildren();
     pages.classList.add("hidden");
-    pinnedLayout = res.pinned_layout || "grid";
+    programs.hidden = !win7 || !!input.value.trim() || res.display_mode === "pinned";
+    if (!programs.hidden) {
+      programs.textContent = catalog ? "Назад" : "Все программы";
+      programs.classList.toggle("back", catalog);
+      const apps = catalog
+        ? [...res.apps].sort((a, b) => a.app.name.localeCompare(b.app.name, "ru", { numeric: true }))
+        : res.apps.filter(item => !item.pinned).slice(0, Math.max(0, 10 - res.pinned.length));
+      res = { ...res, apps, pinned: catalog ? [] : res.pinned };
+    }
+    pinnedLayout = win7 ? "list" : res.pinned_layout || "grid";
     pinnedGrid.innerHTML = "";
     pinnedGrid.classList.toggle("pinned-list", pinnedLayout === "list");
     resultsList.innerHTML = "";
@@ -538,6 +555,16 @@
     if (open) hideContextMenu();
   });
   profile.addEventListener("click", () => invoke("run_system_action", { action: "settings" }));
+  places.addEventListener("click", e => {
+    const action = e.target.closest("button")?.dataset.place;
+    if (action) invoke("run_system_action", { action }).catch(console.error);
+  });
+  programs.addEventListener("click", () => {
+    catalog = !catalog;
+    selectedIndex = content.scrollTop = 0;
+    render(lastResponse);
+    focusSearchInput();
+  });
   document.getElementById("grid-settings").addEventListener("click", () => {
     closePowerMenu();
     invoke("run_system_action", { action: "settings" });
@@ -644,6 +671,8 @@
         input.value = "";
         selectedIndex = 0;
         runQuery();
+      } else if (win7 && catalog) {
+        programs.click();
       } else {
         await invoke("hide_launcher_window");
       }
@@ -772,6 +801,7 @@
   });
 
   function prepareSearch() {
+    catalog = false;
     closingToken = null;
     clearTimeout(searchTimer);
     ++queryVersion;

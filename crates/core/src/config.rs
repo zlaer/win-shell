@@ -15,6 +15,7 @@ pub struct Config {
     pub general: GeneralConfig,
     pub hotkey: HotkeyConfig,
     pub window: WindowConfig,
+    pub bar: BarConfig,
     pub modules: HashMap<String, bool>,
     /// Отсутствие записи означает наследование общей темы window.theme.
     pub module_themes: HashMap<String, String>,
@@ -28,8 +29,51 @@ impl Default for Config {
             general: GeneralConfig::default(),
             hotkey: HotkeyConfig::default(),
             window: WindowConfig::default(),
+            bar: BarConfig::default(),
             modules,
             module_themes: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Overflow {
+    #[default]
+    Compact,
+    Move,
+    Hide,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct BarConfig {
+    pub order: Vec<String>,
+    /// Distance from the chosen screen edge in logical pixels.
+    pub offset: u32,
+    pub right: bool,
+    pub overflow: Overflow,
+    pub all_monitors: bool,
+    pub cpu: bool,
+    pub ram: bool,
+    pub gpu: bool,
+    pub temperatures: bool,
+    pub interval: u32,
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self {
+            order: vec![],
+            offset: 0,
+            right: false,
+            overflow: Overflow::Compact,
+            all_monitors: false,
+            cpu: true,
+            ram: true,
+            gpu: true,
+            temperatures: false,
+            interval: 1,
         }
     }
 }
@@ -564,6 +608,12 @@ mod tests {
         cfg.hotkey.combo = "Ctrl+Space".to_string();
         cfg.general.display_mode = DisplayMode::Pinned;
         cfg.general.pinned_layout = PinnedLayout::List;
+        cfg.modules.insert("bar".into(), true);
+        cfg.bar.overflow = Overflow::Move;
+        cfg.bar.order = vec!["RAM".into(), "CPU".into()];
+        cfg.bar.offset = 135;
+        cfg.bar.right = true;
+        cfg.bar.interval = 5;
         cfg.save(&path).unwrap();
 
         let loaded = Config::load(&path).unwrap();
@@ -580,6 +630,8 @@ mod tests {
         assert!(loaded.general.show_power_buttons);
         assert_eq!(loaded.general.display_mode, DisplayMode::Pinned);
         assert_eq!(loaded.general.pinned_layout, PinnedLayout::List);
+        assert!(loaded.is_module_enabled("bar", false));
+        assert_eq!(loaded.bar, cfg.bar);
     }
 
     #[test]

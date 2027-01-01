@@ -3,6 +3,7 @@
 mod commands;
 mod shadow;
 mod tray;
+mod widgets;
 mod updates;
 mod windowing;
 
@@ -48,6 +49,8 @@ const BUILTIN_THEMES: &[(&str, &str, &str)] = &[
     ("frost-panel-dark", "Frost dark", THEME_FROST_DARK),
     ("aurora-launchpad", "Launchpad", THEME_AURORA_LAUNCHPAD),
     ("start-graphite", "Start11", THEME_START_GRAPHITE),
+    ("win7", "Win7", include_str!("../../ui/themes/win7.css")),
+    ("win7-dark", "Win7 dark", include_str!("../../ui/themes/win7-dark.css")),
 ];
 
 fn seed_default_themes(themes_dir: &std::path::Path) {
@@ -92,12 +95,9 @@ fn main() {
         Box::new(LauncherModule),
         config.modules.get("launcher").copied(),
     );
+    let live_config = Arc::new(RwLock::new(config.clone()));
     registry.register(
-        Box::new(PlannedModule {
-            id: "bar",
-            name: "Status Bar (Waybar-подобный бар)",
-            description: "Верхняя или нижняя панель с часами, раскладкой, звуком, сетью и треем.",
-        }),
+        Box::new(widgets::Widgets::new(live_config.clone())),
         config.modules.get("bar").copied(),
     );
     registry.register(
@@ -139,7 +139,7 @@ fn main() {
         transition: Default::default(),
         shadow: Default::default(),
         paths: paths.clone(),
-        config: RwLock::new(config.clone()),
+        config: live_config,
         pinned: RwLock::new(pinned),
         frecency: RwLock::new(frecency),
         apps: RwLock::new(Vec::new()),
@@ -313,6 +313,7 @@ fn main() {
             // Закрытие окна настроек только прячет его, не убивая резидентный процесс.
             "settings" => {
                 if matches!(event, WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. }) {
+                    widgets::end_edit();
                     window.state::<commands::ShortcutCapture>().cancel();
                 }
                 if let WindowEvent::CloseRequested { api, .. } = event {
@@ -345,6 +346,7 @@ fn main() {
             commands::restart_input,
             commands::save_config,
             commands::get_modules,
+            widgets::edit_widgets,
             commands::open_themes_folder,
             commands::open_config_folder,
             commands::get_paths_info,

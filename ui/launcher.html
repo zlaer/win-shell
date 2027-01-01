@@ -6,6 +6,7 @@
     <title>win-shell</title>
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="launcher.css" />
+    <link rel="stylesheet" href="win7.css" />
     <style id="user-theme"></style>
   </head>
   <body>
@@ -65,6 +66,7 @@
       </div>
 
       <nav id="grid-pages" class="hidden" aria-label="Страницы приложений"></nav>
+      <button type="button" id="programs" hidden>Все программы</button>
       <footer class="footer">
         <button id="profile" type="button" title="Открыть настройки win-shell">
           <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
@@ -74,6 +76,19 @@
           </svg>
           <span id="profile-name">Пользователь</span>
         </button>
+        <nav id="places" aria-label="Папки и параметры" hidden>
+          <button data-place="documents">Документы</button>
+          <button data-place="pictures">Изображения</button>
+          <button data-place="music">Музыка</button>
+          <button data-place="downloads">Загрузки</button>
+          <hr>
+          <button data-place="computer">Компьютер</button>
+          <button data-place="control">Панель управления</button>
+          <hr>
+          <button data-place="printers">Устройства и принтеры</button>
+          <button data-place="defaults">Программы по умолчанию</button>
+          <button data-place="settings">Настройки win-shell</button>
+        </nav>
         <span id="status-count" class="status-count" role="status">Загрузка…</span>
         <div id="power-actions" class="power-actions hidden">
           <button type="button" id="power-toggle" aria-label="Питание" title="Питание" aria-controls="power-menu" aria-expanded="false">

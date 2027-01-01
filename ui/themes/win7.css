@@ -1,0 +1,19 @@
+:root {
+  --launcher-layout: win7;
+  --bg: #ffffff;
+  --bg-elevated: #eff5fb;
+  --text: #111d30;
+  --text-muted: #637080;
+  --text-selected: #071d36;
+  --border: #bdccdc;
+  --border-accent: #80b7e5;
+  --bg-hover: #edf7ff;
+  --bg-selected: #cde9ff;
+  --accent: #1265ad;
+  --accent-soft: #dcedff;
+  --glass-top: #3478ad;
+  --glass-middle: #204356;
+  --glass-bottom: #439bca;
+  --radius-window: 7px;
+  --radius-item: 3px;
+}
